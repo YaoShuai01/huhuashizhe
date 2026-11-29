@@ -1,0 +1,755 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>护花使者 · 系统架构与流程图集</title>
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+<style>
+  :root{
+    --bg:#05070f;
+    --bg2:#0a0f1f;
+    --panel:rgba(13,18,36,.72);
+    --panel-border:rgba(56,189,248,.22);
+    --text:#e6edf7;
+    --muted:#8aa0c2;
+    --cyan:#22d3ee;
+    --blue:#38bdf8;
+    --green:#34d399;
+    --purple:#a78bfa;
+    --pink:#f472b6;
+    --amber:#fbbf24;
+    --red:#fb7185;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;padding:0}
+  body{
+    font-family:"Segoe UI","PingFang SC","Microsoft YaHei",system-ui,sans-serif;
+    color:var(--text);
+    background:
+      radial-gradient(1200px 600px at 80% -10%, rgba(34,211,238,.12), transparent 60%),
+      radial-gradient(1000px 500px at 10% 10%, rgba(167,139,250,.12), transparent 60%),
+      radial-gradient(900px 700px at 50% 120%, rgba(52,211,153,.10), transparent 60%),
+      linear-gradient(180deg,var(--bg),var(--bg2));
+    min-height:100vh;
+    overflow-x:hidden;
+  }
+  /* animated grid bg */
+  body::before{
+    content:"";position:fixed;inset:0;pointer-events:none;z-index:0;
+    background-image:
+      linear-gradient(rgba(56,189,248,.06) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(56,189,248,.06) 1px, transparent 1px);
+    background-size:44px 44px;
+    mask-image:radial-gradient(ellipse 80% 70% at 50% 30%, #000 30%, transparent 80%);
+    animation:gridmove 24s linear infinite;
+  }
+  @keyframes gridmove{from{background-position:0 0}to{background-position:44px 44px}}
+
+  header.hero{position:relative;z-index:2;text-align:center;padding:56px 20px 28px}
+  .hero .badge{
+    display:inline-flex;align-items:center;gap:8px;
+    padding:6px 14px;border-radius:999px;font-size:12px;letter-spacing:2px;
+    color:var(--cyan);border:1px solid rgba(34,211,238,.4);
+    background:rgba(34,211,238,.08);text-transform:uppercase;
+  }
+  .hero .badge .dot{width:8px;height:8px;border-radius:50%;background:var(--green);box-shadow:0 0 10px var(--green);animation:blink 1.6s infinite}
+  @keyframes blink{0%,100%{opacity:1}50%{opacity:.3}}
+  .hero h1{
+    font-size:clamp(32px,5.5vw,68px);margin:18px 0 8px;font-weight:800;letter-spacing:4px;
+    background:linear-gradient(90deg,#7dd3fc,#a78bfa,#34d399,#22d3ee);
+    background-size:300% 100%;-webkit-background-clip:text;background-clip:text;color:transparent;
+    animation:shine 6s linear infinite;
+  }
+  @keyframes shine{to{background-position:300% 0}}
+  .hero .sub{color:var(--muted);font-size:15px;max-width:760px;margin:0 auto;line-height:1.8}
+  .hero .ver{margin-top:14px;font-size:13px;color:var(--muted)}
+  .hero .ver b{color:var(--cyan)}
+
+  .toolbar{
+    position:sticky;top:0;z-index:30;display:flex;flex-wrap:wrap;gap:10px;justify-content:center;
+    padding:12px 16px;background:rgba(5,7,15,.78);backdrop-filter:blur(10px);
+    border-bottom:1px solid var(--panel-border);
+  }
+  .toolbar button{
+    background:linear-gradient(180deg,rgba(34,211,238,.16),rgba(34,211,238,.04));
+    border:1px solid rgba(34,211,238,.45);color:#cffafe;cursor:pointer;
+    padding:8px 16px;border-radius:10px;font-size:13px;transition:.2s;font-family:inherit;
+  }
+  .toolbar button:hover{transform:translateY(-2px);box-shadow:0 6px 20px rgba(34,211,238,.35);border-color:var(--cyan)}
+  .toolbar button.ghost{background:transparent;border-color:rgba(255,255,255,.18);color:var(--muted)}
+  .toolbar button.active{background:var(--cyan);color:#042f36;border-color:var(--cyan);font-weight:700}
+
+  .layout{position:relative;z-index:2;display:grid;grid-template-columns:220px 1fr;gap:24px;max-width:1500px;margin:0 auto;padding:28px 24px 80px}
+  nav.side{position:sticky;top:74px;align-self:start}
+  nav.side h4{color:var(--muted);font-size:11px;letter-spacing:3px;text-transform:uppercase;margin:0 0 12px}
+  nav.side a{
+    display:block;padding:9px 12px;margin-bottom:6px;border-radius:8px;color:var(--text);
+    text-decoration:none;font-size:13px;border:1px solid transparent;transition:.18s;
+  }
+  nav.side a:hover{background:rgba(56,189,248,.08);border-color:var(--panel-border);color:#fff}
+  nav.side a .idx{color:var(--cyan);font-weight:700;margin-right:8px}
+  main{min-width:0}
+
+  section.card{
+    background:var(--panel);border:1px solid var(--panel-border);border-radius:18px;
+    padding:26px;margin-bottom:28px;backdrop-filter:blur(8px);
+    box-shadow:0 10px 40px rgba(0,0,0,.45), inset 0 1px 0 rgba(255,255,255,.04);
+    scroll-margin-top:80px;
+  }
+  .card-head{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:flex-start;gap:14px;margin-bottom:14px}
+  .card-head h2{margin:0;font-size:22px;display:flex;align-items:center;gap:10px}
+  .card-head h2 .n{
+    display:inline-grid;place-items:center;width:30px;height:30px;border-radius:9px;
+    background:linear-gradient(135deg,var(--cyan),var(--purple));color:#06121f;font-weight:800;font-size:14px;
+  }
+  .card-head .desc{color:var(--muted);font-size:13px;line-height:1.7;margin:6px 0 0;max-width:820px}
+  .card-actions{display:flex;gap:8px;flex-wrap:wrap}
+  .card-actions button{
+    background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.14);color:var(--text);
+    padding:6px 12px;border-radius:8px;cursor:pointer;font-size:12px;font-family:inherit;transition:.15s;
+  }
+  .card-actions button:hover{border-color:var(--cyan);color:#fff;background:rgba(34,211,238,.1)}
+
+  .diagram{width:100%;overflow:auto;padding:8px 4px}
+  .diagram svg{max-width:100%;height:auto;display:block;margin:0 auto}
+  .mermaid{display:flex;justify-content:center}
+
+  /* custom overview node glow */
+  .node-rect{fill:rgba(13,18,36,.92);stroke-width:2;rx:16;ry:16}
+  .node-title{fill:#fff;font-size:18px;font-weight:700}
+  .node-sub{fill:var(--muted);font-size:12px}
+  .node-icon{font-size:22px}
+  .g-cyan{stroke:var(--cyan);filter:drop-shadow(0 0 8px rgba(34,211,238,.55))}
+  .g-purple{stroke:var(--purple);filter:drop-shadow(0 0 8px rgba(167,139,250,.55))}
+  .g-green{stroke:var(--green);filter:drop-shadow(0 0 8px rgba(52,211,153,.55))}
+  .g-pink{stroke:var(--pink);filter:drop-shadow(0 0 8px rgba(244,114,182,.55))}
+  .g-amber{stroke:var(--amber);filter:drop-shadow(0 0 8px rgba(251,191,36,.55))}
+  .g-blue{stroke:var(--blue);filter:drop-shadow(0 0 8px rgba(56,189,248,.55))}
+  .center-card{fill:rgba(8,12,26,.96);stroke:var(--cyan);stroke-width:2.5;filter:drop-shadow(0 0 18px rgba(34,211,238,.6))}
+
+  .flow-line{fill:none;stroke-width:2.4;opacity:.85}
+  .flow-line.l-cyan{stroke:var(--cyan)}
+  .flow-line.l-purple{stroke:var(--purple)}
+  .flow-line.l-green{stroke:var(--green)}
+  .flow-line.l-pink{stroke:var(--pink)}
+  .flow-line.l-amber{stroke:var(--amber)}
+  .flow-line.l-blue{stroke:var(--blue)}
+  body.anim-off .flow-line{stroke-dasharray:none !important;animation:none !important}
+  body.anim-off .particle{display:none}
+  .flow-line{stroke-dasharray:8 7;animation:dash 1.2s linear infinite}
+  @keyframes dash{to{stroke-dashoffset:-30}}
+
+  .edge-label{font-size:12px;fill:#dbeafe;font-weight:600}
+  .edge-pill{fill:rgba(8,12,26,.88);stroke:rgba(56,189,248,.4);stroke-width:1;rx:8;ry:8}
+
+  .legend{display:flex;flex-wrap:wrap;gap:16px;margin-top:14px;color:var(--muted);font-size:12px}
+  .legend span{display:inline-flex;align-items:center;gap:6px}
+  .legend i{width:16px;height:3px;border-radius:2px;display:inline-block}
+
+  footer{text-align:center;color:var(--muted);font-size:12px;padding:30px 20px 60px;position:relative;z-index:2}
+  footer a{color:var(--cyan)}
+
+  /* mermaid overrides for dark crisp look */
+  .mermaid svg{background:transparent !important}
+  .mermaid .edgeLabel{background:rgba(10,15,31,.9) !important;color:#dbeafe !important;border-radius:6px;border:1px solid rgba(56,189,248,.25) !important}
+  .mermaid .edgeLabel p{margin:0;color:#dbeafe !important;font-size:12px !important}
+  .mermaid .label{color:#e6edf7 !important}
+
+  @media(max-width:900px){
+    .layout{grid-template-columns:1fr}
+    nav.side{position:static;display:flex;flex-wrap:wrap;gap:6px}
+    nav.side h4{width:100%}
+  }
+</style>
+</head>
+<body>
+
+<header class="hero">
+  <div class="badge"><span class="dot"></span>SYSTEM ARCHITECTURE · v3.10.6</div>
+  <h1>护花使者 · 架构与流程图集</h1>
+  <div class="sub">基于油菜的植保无人机智能一键适配系统 —— 覆盖 Flutter 移动端、ESP32-S3 飞控 / 视觉固件、云端服务与 YOLO 模型训练全栈。所有图表均依据实际代码绘制，可一键导出 SVG / PNG 直接用于 PPT。</div>
+  <div class="ver">数据来源：<b>lib/</b> · <b>esp32_drone_espfc/</b> · <b>esp32_vision/</b> · <b>server/</b> · <b>model_trainer/</b></div>
+</header>
+
+<div class="toolbar">
+  <button id="toggleAnim" class="active">⏸ 暂停动画</button>
+  <button id="exportAllPng">⬇ 导出全部 PNG</button>
+  <button id="exportAllSvg" class="ghost">⬇ 导出全部 SVG</button>
+  <button id="zoomOut" class="ghost">− 缩小</button>
+  <button id="zoomIn" class="ghost">+ 放大</button>
+  <button id="zoomReset" class="ghost">⟲ 缩放复位</button>
+</div>
+
+<div class="layout">
+  <nav class="side">
+    <h4>目录</h4>
+    <a href="#d1"><span class="idx">01</span>系统总体架构</a>
+    <a href="#d2"><span class="idx">02</span>通信与时序</a>
+    <a href="#d3"><span class="idx">03</span>APP 分层架构</a>
+    <a href="#d4"><span class="idx">04</span>飞控固件管线</a>
+    <a href="#d5"><span class="idx">05</span>视觉图传链路</a>
+    <a href="#d6"><span class="idx">06</span>AI 模型全流程</a>
+    <a href="#d7"><span class="idx">07</span>APP 启动初始化</a>
+    <a href="#d8"><span class="idx">08</span>植保作业端到端</a>
+  </nav>
+
+  <main>
+    <!-- ============ D1 系统总体架构（自定义动态 SVG） ============ -->
+    <section class="card" id="d1">
+      <div class="card-head">
+        <div>
+          <h2><span class="n">01</span>系统总体架构图</h2>
+          <p class="desc">五大子系统 + Web 门户：移动端 APP 处于中心，通过 WiFi UDP 直连飞控与视觉板，经 HTTPS REST 接入云端；模型训练器产出模型经云端清单热更新到端侧。连线粒子与流光表示数据流向。</p>
+        </div>
+        <div class="card-actions">
+          <button onclick="exportSvg('overview-svg','01-系统总体架构')">导出 SVG</button>
+          <button onclick="exportPng('overview-svg','01-系统总体架构',2)">导出 PNG</button>
+        </div>
+      </div>
+      <div class="diagram" id="overview-wrap">
+        <svg id="overview-svg" viewBox="0 0 1200 680" xmlns="http://www.w3.org/2000/svg" width="100%">
+          <defs>
+            <marker id="arr-cyan" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#22d3ee"/></marker>
+            <marker id="arr-purple" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#a78bfa"/></marker>
+            <marker id="arr-green" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#34d399"/></marker>
+            <marker id="arr-pink" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#f472b6"/></marker>
+            <marker id="arr-amber" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#fbbf24"/></marker>
+            <filter id="soft"><feGaussianBlur stdDeviation="6" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+          </defs>
+
+          <!-- 云端 ↔ APP  HTTPS -->
+          <path id="e-cloud" class="flow-line l-purple" d="M600,290 L600,140" marker-start="url(#arr-purple)" marker-end="url(#arr-purple)"/>
+          <g><rect class="edge-pill" x="532" y="200" width="136" height="22"/><text class="edge-label" x="600" y="215" text-anchor="middle">HTTPS REST API</text></g>
+          <circle r="4" fill="#a78bfa"><animateMotion dur="3.2s" repeatCount="indefinite" path="M600,290 L600,140"/></circle>
+
+          <!-- APP ↔ 飞控 UDP 8888 -->
+          <path id="e-fc" class="flow-line l-cyan" d="M495,350 L305,350" marker-start="url(#arr-cyan)" marker-end="url(#arr-cyan)"/>
+          <g><rect class="edge-pill" x="322" y="318" width="156" height="22"/><text class="edge-label" x="400" y="333" text-anchor="middle">WiFi UDP :8888 · 50Hz</text></g>
+          <circle r="4" fill="#22d3ee"><animateMotion dur="2.6s" repeatCount="indefinite" path="M495,350 L305,350"/></circle>
+
+          <!-- APP ↔ 视觉 UDP 8889 + HTTP -->
+          <path id="e-vis" class="flow-line l-green" d="M705,350 L895,350" marker-start="url(#arr-green)" marker-end="url(#arr-green)"/>
+          <g><rect class="edge-pill" x="724" y="318" width="152" height="22"/><text class="edge-label" x="800" y="333" text-anchor="middle">WiFi UDP :8889 + HTTP</text></g>
+          <circle r="4" fill="#34d399"><animateMotion dur="2.8s" repeatCount="indefinite" path="M705,350 L895,350"/></circle>
+
+          <!-- 飞控 ↔ 视觉 UART 顶部弧线 -->
+          <path id="e-uart" class="flow-line l-amber" d="M200,290 C200,168 1000,168 1000,290" marker-start="url(#arr-amber)" marker-end="url(#arr-amber)"/>
+          <g><rect class="edge-pill" x="548" y="150" width="104" height="22"/><text class="edge-label" x="600" y="165" text-anchor="middle">UART 串口</text></g>
+          <circle r="4" fill="#fbbf24"><animateMotion dur="4s" repeatCount="indefinite" path="M200,290 C200,168 1000,168 1000,290"/></circle>
+
+          <!-- 视觉 ↔ PC 串口中继 -->
+          <path id="e-pc" class="flow-line l-blue" d="M1000,410 L990,540" marker-end="url(#arr-blue)"/>
+          <g><rect class="edge-pill" x="1008" y="452" width="110" height="22"/><text class="edge-label" x="1063" y="467" text-anchor="middle">USB 串口中继</text></g>
+          <circle r="4" fill="#38bdf8"><animateMotion dur="3s" repeatCount="indefinite" path="M1000,410 L990,540"/></circle>
+
+          <!-- 训练器 ↔ 云端 模型部署 -->
+          <path id="e-train" class="flow-line l-pink" d="M230,540 L520,140" marker-end="url(#arr-pink)"/>
+          <g><rect class="edge-pill" x="300" y="330" width="160" height="22"/><text class="edge-label" x="380" y="345" text-anchor="middle">manifest + .tflite 部署</text></g>
+          <circle r="4" fill="#f472b6"><animateMotion dur="3.6s" repeatCount="indefinite" path="M230,540 L520,140"/></circle>
+
+          <!-- 飞控节点 -->
+          <g>
+            <rect class="node-rect g-cyan" x="95" y="290" width="210" height="120"/>
+            <text class="node-icon" x="200" y="322" text-anchor="middle">🛩️</text>
+            <text class="node-title" x="200" y="346" text-anchor="middle">ESP32-S3 飞控固件</text>
+            <text class="node-sub" x="200" y="366" text-anchor="middle">ESPFC 飞控 · 双核闭环自稳</text>
+            <text class="node-sub" x="200" y="384" text-anchor="middle">4 电机 PWM + 水泵喷洒</text>
+          </g>
+          <!-- 视觉节点 -->
+          <g>
+            <rect class="node-rect g-green" x="895" y="290" width="210" height="120"/>
+            <text class="node-icon" x="1000" y="322" text-anchor="middle">📷</text>
+            <text class="node-title" x="1000" y="346" text-anchor="middle">ESP32-S3 视觉模块</text>
+            <text class="node-sub" x="1000" y="366" text-anchor="middle">摄像头采集 · JPEG 编码</text>
+            <text class="node-sub" x="1000" y="384" text-anchor="middle">UDP 分段图传 + HTTP 预览</text>
+          </g>
+          <!-- 中心 APP -->
+          <g>
+            <rect class="center-card" x="495" y="290" width="210" height="120" rx="18" ry="18"/>
+            <text class="node-icon" x="600" y="322" text-anchor="middle">📱</text>
+            <text class="node-title" x="600" y="346" text-anchor="middle" style="fill:#7dd3fc">护花使者 APP</text>
+            <text class="node-sub" x="600" y="366" text-anchor="middle">Flutter · Riverpod · v3.10.6</text>
+            <text class="node-sub" x="600" y="384" text-anchor="middle">遥控 / 图传 / AI 推理 / 业务</text>
+          </g>
+          <!-- 云端节点 -->
+          <g>
+            <rect class="node-rect g-purple" x="450" y="40" width="300" height="100"/>
+            <text class="node-icon" x="600" y="72" text-anchor="middle">☁️</text>
+            <text class="node-title" x="600" y="96" text-anchor="middle">云端服务端</text>
+            <text class="node-sub" x="600" y="116" text-anchor="middle">Node.js · Java 排程 · AI 代理 · MySQL</text>
+          </g>
+          <!-- 训练器节点 -->
+          <g>
+            <rect class="node-rect g-pink" x="110" y="540" width="240" height="100"/>
+            <text class="node-icon" x="230" y="572" text-anchor="middle">🧠</text>
+            <text class="node-title" x="230" y="596" text-anchor="middle">模型训练器</text>
+            <text class="node-sub" x="230" y="616" text-anchor="middle">Python · PySide6 · Ultralytics YOLO11</text>
+          </g>
+          <!-- PC viewer -->
+          <g>
+            <rect class="node-rect g-blue" x="890" y="540" width="200" height="100"/>
+            <text class="node-icon" x="990" y="572" text-anchor="middle">💻</text>
+            <text class="node-title" x="990" y="596" text-anchor="middle">PC 看图工具</text>
+            <text class="node-sub" x="990" y="616" text-anchor="middle">serial_relay · vision_check</text>
+          </g>
+        </svg>
+      </div>
+      <div class="legend">
+        <span><i style="background:var(--cyan)"></i>UDP 遥控链路 (8888)</span>
+        <span><i style="background:var(--green)"></i>UDP 图传链路 (8889)</span>
+        <span><i style="background:var(--amber)"></i>板间串口</span>
+        <span><i style="background:var(--purple)"></i>云端 REST</span>
+        <span><i style="background:var(--pink)"></i>模型热更新</span>
+        <span><i style="background:var(--blue)"></i>PC 调试链路</span>
+      </div>
+    </section>
+
+    <!-- ============ D2 通信时序 ============ -->
+    <section class="card" id="d2">
+      <div class="card-head">
+        <div>
+          <h2><span class="n">02</span>端到端通信与时序图</h2>
+          <p class="desc">一次完整飞行作业中的消息时序：APP 经 WiFi 直连飞控下发 50Hz 遥控指令、向视觉板发起图传并实时解码、端侧 TFLite 推理，以及与云端的模型热更新交互。</p>
+        </div>
+        <div class="card-actions">
+          <button onclick="exportMermaid('m2','02-通信时序','svg')">导出 SVG</button>
+          <button onclick="exportMermaid('m2','02-通信时序','png')">导出 PNG</button>
+        </div>
+      </div>
+      <div class="diagram"><div class="mermaid" id="m2">
+sequenceDiagram
+    actor U as 农户 / 飞手
+    participant App as 护花使者 APP (Flutter)
+    participant FC as ESP32-S3 飞控
+    participant Vis as ESP32-S3 视觉板
+    participant Cloud as 云端服务
+    U->>App: 连接无人机 WiFi (192.168.4.x)
+    loop 每 20ms (50Hz)
+        App->>FC: UDP :8888  遥控 K:V (ARM/PIT/ROL/THR/YAW/SPR)
+    end
+    Note over App,FC: APP 只发不收 · 心跳 3s 超时 → 紧急停机
+    FC-->>FC: 姿态环 P + 速率环 PID (250Hz) → X 型混控 → LEDC PWM
+    App->>Vis: UDP :8889  命令 VSTART (流畅 / 均衡 / 高清)
+    loop 持续推流
+        Vis-->>App: UDP :8889  视频帧 (22B 头 + 分段 + FEC 重组)
+    end
+    Note over App,Vis: 地址扫描 192.168.4.2~.9 单播探测 · 断流自动重搜
+    App->>App: TFLite isolate 推理 (YUV→RGB)
+    App->>Cloud: HTTPS REST (论坛 / 认证 / 排程 / 模型清单)
+    Cloud-->>App: 新模型 .tflite (静默下载 · 免发版生效)
+      </div></div>
+    </section>
+
+    <!-- ============ D3 APP 分层架构 ============ -->
+    <section class="card" id="d3">
+      <div class="card-head">
+        <div>
+          <h2><span class="n">03</span>APP 端分层架构图</h2>
+          <p class="desc">Flutter 端采用自顶向下的分层：UI 功能层 → Riverpod 状态层 → 服务层 → 数据层 → 核心层。底部为本地持久化与全局横切能力（路由 / 主题 / 适老化）。</p>
+        </div>
+        <div class="card-actions">
+          <button onclick="exportMermaid('m3','03-APP分层架构','svg')">导出 SVG</button>
+          <button onclick="exportMermaid('m3','03-APP分层架构','png')">导出 PNG</button>
+        </div>
+      </div>
+      <div class="diagram"><div class="mermaid" id="m3">
+flowchart TB
+  subgraph UI["🖥️ UI 功能层 · features/"]
+    direction LR
+    F1["✈️ 飞行作业<br/>遥控 · 任务航线 · GPS 时速 · 预设"]
+    F2["🔬 智能识别<br/>模型测试 · 生长记录 · 数据中心 · 哨兵"]
+    F3["🌾 社区服务<br/>论坛 · 预约 · 课堂 · 飞手工作台 · 云农场"]
+    F4["📅 日程对话<br/>轮协排班 · AI 对话"]
+    F5["👤 个人中心<br/>我的 · 设置 · 登录 · 版本更新"]
+  end
+  subgraph ST["⚡ 状态层 · providers/ (Riverpod)"]
+    P["device · update · ai_chat · preset<br/>sentinel · weather · theme"]
+  end
+  subgraph SV["🛰️ 服务层 · services/ (22)"]
+    direction LR
+    S1["drone_udp<br/>遥控 UDP"]
+    S2["vision_stream<br/>图传重组"]
+    S3["model_inference<br/>TFLite isolate"]
+    S4["model_hotupdate<br/>模型热更新"]
+    S5["ai_chat / ai_suggestion<br/>AI 建议"]
+    S6["voice / tts<br/>语音播报"]
+    S7["weather / satellite<br/>天气·卫星"]
+    S8["schedule_* · mission<br/>排程·任务"]
+    S9["wifi · update · gps_location<br/>连接·升级·定位"]
+  end
+  subgraph DT["💾 数据层"]
+    DB["local_database (sqflite)<br/>growth_record · ys_image · preset"]
+  end
+  subgraph CORE["🧩 核心层 · core/"]
+    C["router (go_router) · theme · accessibility (适老化)<br/>constants · utils (坐标转换)"]
+  end
+  UI --> ST --> SV --> DT
+  SV --> CORE
+  UI --> CORE
+  classDef u fill:#0e2a3a,stroke:#22d3ee,color:#fff;
+  classDef s fill:#1b2340,stroke:#a78bfa,color:#fff;
+  classDef v fill:#0d2e22,stroke:#34d399,color:#fff;
+  classDef d fill:#3a2a0e,stroke:#fbbf24,color:#fff;
+  classDef c fill:#2a0e2a,stroke:#f472b6,color:#fff;
+  class F1,F2,F3,F4,F5 u;
+  class P s;
+  class S1,S2,S3,S4,S5,S6,S7,S8,S9 v;
+  class DB d;
+  class C c;
+      </div></div>
+    </section>
+
+    <!-- ============ D4 飞控固件管线 ============ -->
+    <section class="card" id="d4">
+      <div class="card-head">
+        <div>
+          <h2><span class="n">04</span>飞控固件双核任务管线（ESPFC）</h2>
+          <p class="desc">依据 esp32_drone_espfc 实际代码绘制：基于开源 ESPFC（Betaflight 风格）飞控固件，Arduino + FreeRTOS 双核调度。core1 的 gyroTask 由硬件定时器 ISR 驱动，负责传感器读取 / RC 输入 / 电机输出；core0 的 pidTask 消费事件队列，完成姿态融合、串级 PID、混控与黑匣子记录；APP 经定制 InputUdp（:8888）注入 AETR 通道，3 秒断链自动熄火。</p>
+        </div>
+        <div class="card-actions">
+          <button onclick="exportMermaid('m4','04-飞控固件管线','svg')">导出 SVG</button>
+          <button onclick="exportMermaid('m4','04-飞控固件管线','png')">导出 PNG</button>
+        </div>
+      </div>
+      <div class="diagram"><div class="mermaid" id="m4">
+flowchart TB
+  APP["📱 APP<br/>UDP :8888 · K:V; 50Hz<br/>ARM/PIT/ROL/THR/YAW/SPR"] --> IUDP["📡 InputUdp<br/>护花使者定制 RC 输入<br/>AETR 6 通道 · 3s 断链熄火"]
+  IUDP --> INPUT["Input 模块<br/>通道映射 · 死区"]
+  INPUT --> CTRL
+
+  subgraph C1["core1 · gyroTask (High)  硬件定时器 ISR 驱动"]
+    SR["_sensor.read()<br/>读取陀螺 / 加计"]
+    IN["_input.update()<br/>同步采样 RC"]
+    ACT["_actuator.update()<br/>输出电机 PWM"]
+    SUP["serial · buzzer · led · stats"]
+  end
+  subgraph C0["core0 · pidTask (Low)  appQueue 事件消费"]
+    FUS["_sensor.fusion()<br/>AHRS 姿态融合"]
+    CTRL["_controller.update()<br/>串级 PID · 姿态 + 角速度"]
+    MIX["_mixer.update()<br/>X 型混控 · 饱和"]
+    BB["_blackbox.update()<br/>黑匣子日志"]
+  end
+  SR --> FUS --> CTRL --> MIX --> ACT
+  SR -. EVENT_GYRO_READ .-> CTRL
+  MIX --> ACT2["⚙️ Actuator → EscDriver<br/>LEDC PWM 输出"]
+  ACT --> ACT2
+  ACT2 --> MOT["4× 电机电调"]
+  ACT2 --> PUMP["💧 水泵喷洒<br/>SPR 0~6 档"]
+
+  SEN["SensorManager<br/>MPU6050 · 气压计 · 磁力计 · GPS"] --> SR
+  WIFI["Wireless · WiFi AP<br/>192.168.4.1"] --> IUDP
+  CON["Connect / Telemetry<br/>MSP · CLI · Buzzer · CRSF"] --- SUP
+  HAL["Hal 抽象层<br/>ESP32 / S3 / C3 / 8266 / RP2040"] --- SEN
+
+  LOOP["loop() Arduino<br/>WS2812 心跳灯 GPIO48<br/>调试状态打印"] -. 喂狗 .-> C1
+
+  classDef io fill:#0e2a3a,stroke:#22d3ee,color:#fff;
+  classDef c1 fill:#2a1e0e,stroke:#fbbf24,color:#fff;
+  classDef c0 fill:#0d2e22,stroke:#34d399,color:#fff;
+  classDef out fill:#3a1f1f,stroke:#fb7185,color:#fff;
+  classDef misc fill:#1b2340,stroke:#a78bfa,color:#fff;
+  class APP,IUDP,INPUT,IN io;
+  class SR,ACT,SUP,LOOP c1;
+  class FUS,CTRL,MIX,BB c0;
+  class ACT2,MOT,PUMP out;
+  class SEN,WIFI,CON,HAL misc;
+      </div></div>
+    </section>
+
+    <!-- ============ D5 视觉图传链路 ============ -->
+    <section class="card" id="d5">
+      <div class="card-head">
+        <div>
+          <h2><span class="n">05</span>视觉图传数据链路图</h2>
+          <p class="desc">esp32_vision 模块：摄像头采集 → JPEG 编码，主链路走 UDP 分段（22 字节头 + FEC）推到 APP 重组，辅以 HTTP MJPEG 旁路预览；同时经 UART 与飞控联动、经 USB 串口接 PC 调试。</p>
+        </div>
+        <div class="card-actions">
+          <button onclick="exportMermaid('m5','05-视觉图传链路','svg')">导出 SVG</button>
+          <button onclick="exportMermaid('m5','05-视觉图传链路','png')">导出 PNG</button>
+        </div>
+      </div>
+      <div class="diagram"><div class="mermaid" id="m5">
+flowchart TB
+  CAM["📷 OV 摄像头<br/>采集 RAW"] --> JPEG["🗜️ JPEG 硬编码<br/>三档画质"]
+  JPEG --> UDPTX["📤 vision_udp<br/>分段发送 · 22B 头 + FEC<br/>帧序列 / 段计数"]
+  UDPTX -->|"UDP :8889<br/>192.168.4.2~.9 单播"| RECON["🔁 APP 端分段重组<br/>按 frame_seq 拼合完整 JPEG"]
+  RECON --> DEC["🖼️ 解码渲染<br/>实时预览"]
+  DEC --> INF["🧠 TFLite isolate<br/>病虫害推理"]
+
+  JPEG --> HTTP["🌐 vision_http<br/>MJPEG 旁路预览<br/>VGA · 5fps (不抢主缓冲)"]
+
+  MAIN["main.c<br/>NVS · WiFi softAP · 任务调度"]
+  WIFI["vision_wifi"] --- MAIN
+  UDPTX --- MAIN
+  HTTP --- MAIN
+  SER --- MAIN
+
+  MAIN -->|"UART"| FC["🛩️ 飞控联动"]
+  MAIN -->|"USB 串口"| PC["💻 PC viewer<br/>serial_relay / vision_check"]
+
+  classDef cam fill:#0d2e22,stroke:#34d399,color:#fff;
+  classDef net fill:#0e2a3a,stroke:#22d3ee,color:#fff;
+  classDef app fill:#1b2340,stroke:#a78bfa,color:#fff;
+  classDef aux fill:#2a2a0e,stroke:#fbbf24,color:#fff;
+  class CAM,JPEG cam;
+  class UDPTX,RECON,HTTP,WIFI net;
+  class DEC,INF app;
+  class MAIN,SER,FC,PC aux;
+      </div></div>
+    </section>
+
+    <!-- ============ D6 AI 模型全流程 ============ -->
+    <section class="card" id="d6">
+      <div class="card-head">
+        <div>
+          <h2><span class="n">06</span>AI 模型训练 → 热更新 → 推理 全流程</h2>
+          <p class="desc">数据从端侧采集回流，PC 端 PySide6 训练器用 YOLO11 训练并导出 TFLite，上传云端生成 manifest.json；APP 静默检查下载后，由常驻后台 isolate 加载并在线推理，全程无需发版。</p>
+        </div>
+        <div class="card-actions">
+          <button onclick="exportMermaid('m6','06-AI模型全流程','svg')">导出 SVG</button>
+          <button onclick="exportMermaid('m6','06-AI模型全流程','png')">导出 PNG</button>
+        </div>
+      </div>
+      <div class="diagram"><div class="mermaid" id="m6">
+flowchart LR
+  A["📱 APP 图传 / 拍照<br/>病虫害样本采集"] --> B["🏷️ 数据标注<br/>classes.txt / 数据集"]
+  B --> C["🖥️ model_trainer<br/>Python · PySide6 UI"]
+  C --> D["🧪 Ultralytics YOLO11<br/>训练 (detect / cls)"]
+  D --> E["📦 导出 TFLite<br/>cabbage_4_448 · classify_39 ..."]
+  E --> F["☁️ 上传自有服务器<br/>manifest.json + .tflite"]
+  F --> G["🔔 ModelHotupdateService<br/>APP 静默检查 / 下载"]
+  G --> H["✅ 模型列表自动生效<br/>免发版"]
+  H --> I["⚡ ModelInferenceService<br/>后台 isolate 常驻"]
+  I --> J["🖼️ FrameSnapshot<br/>YUV→RGB 拷贝"]
+  J --> K["🔬 推理回调 InferenceResult<br/>识别结果展示"]
+  K -. 在线样本回流 .-> A
+
+  classDef collect fill:#0e2a3a,stroke:#22d3ee,color:#fff;
+  classDef train fill:#2a0e2a,stroke:#f472b6,color:#fff;
+  classDef cloud fill:#1b2340,stroke:#a78bfa,color:#fff;
+  classDef infer fill:#0d2e22,stroke:#34d399,color:#fff;
+  class A,B collect;
+  class C,D,E train;
+  class F,G,H cloud;
+  class I,J,K infer;
+      </div></div>
+    </section>
+
+    <!-- ============ D7 APP 启动初始化 ============ -->
+    <section class="card" id="d7">
+      <div class="card-head">
+        <div>
+          <h2><span class="n">07</span>APP 启动初始化流程图</h2>
+          <p class="desc">main() 入口的真实启动顺序：先同步初始化本地库与登录态，再并行预热各后台服务，闪屏 1.5s 后挂载路由并执行更新检查与连接状态监听。</p>
+        </div>
+        <div class="card-actions">
+          <button onclick="exportMermaid('m7','07-APP启动初始化','svg')">导出 SVG</button>
+          <button onclick="exportMermaid('m7','07-APP启动初始化','png')">导出 PNG</button>
+        </div>
+      </div>
+      <div class="diagram"><div class="mermaid" id="m7">
+flowchart TB
+  S["🚀 main()"] --> DB["await LocalDatabase.init()<br/>本地持久化"]
+  DB --> AUTH["AuthSession.restore()<br/>恢复登录态"]
+  AUTH --> P["并行启动 (unawaited)"]
+  P --> V["VoiceService.init<br/>TTS 预热"]
+  P --> AI["AiSuggestionWorker.start<br/>离线补全监听"]
+  P --> MU["ModelHotupdate.checkAndDownload<br/>模型热更新"]
+  P --> SS["ScheduleService.syncSilently<br/>轮协静默同步"]
+  P --> FR["ForumApi.refresh<br/>论坛帖子拉取"]
+  V & AI & MU & SS & FR --> RUN["runApp<br/>ProviderScope · ForumScope"]
+  RUN --> SP["SplashPage 闪屏 1.5s"]
+  SP --> ROOT["ElderCareScope<br/>适老化关怀"]
+  ROOT --> UC["_UpdateChecker<br/>checkForUpdate"]
+  UC --> APP["MaterialApp.router<br/>go_router · 明 / 暗主题"]
+  APP --> HOME["/home 首页"]
+  UC -. 前台恢复 .-> SS
+
+  classDef a fill:#0e2a3a,stroke:#22d3ee,color:#fff;
+  classDef b fill:#1b2340,stroke:#a78bfa,color:#fff;
+  classDef c fill:#0d2e22,stroke:#34d399,color:#fff;
+  class S,DB,AUTH,P a;
+  class V,AI,MU,SS,FR b;
+  class RUN,SP,ROOT,UC,APP,HOME c;
+      </div></div>
+    </section>
+
+    <!-- ============ D8 植保作业端到端 ============ -->
+    <section class="card" id="d8">
+      <div class="card-head">
+        <div>
+          <h2><span class="n">08</span>植保作业端到端流程图</h2>
+          <p class="desc">从开机到作业完成的数据闭环：连接 → 解锁起飞 → 实时图传与 AI 识别 → 航线规划与喷洒 → 生长记录入库 → 数据中心分析 → 云端与社区共享。</p>
+        </div>
+        <div class="card-actions">
+          <button onclick="exportMermaid('m8','08-植保作业端到端','svg')">导出 SVG</button>
+          <button onclick="exportMermaid('m8','08-植保作业端到端','png')">导出 PNG</button>
+        </div>
+      </div>
+      <div class="diagram"><div class="mermaid" id="m8">
+flowchart TB
+  0["🔋 上电 · 连接无人机 WiFi"] --> 1["📶 WiFi 扫描配对<br/>192.168.4.1 AP"]
+  1 --> 2["🕹️ 进入遥控页<br/>竖向油门滑杆 + 偏航摇杆"]
+  2 --> 3["🔓 解锁 / 起飞<br/>UDP :8888 50Hz"]
+  3 --> 4["📡 图传开启<br/>UDP :8889 · 选档 流畅/均衡/高清"]
+  4 --> 5["🧠 实时 AI 识别<br/>TFLite isolate 推理"]
+  5 --> 6{"发现病虫害?"}
+  6 -- 是 --> 7["🗺️ 任务航线规划<br/>MapSelect · mission"]
+  6 -- 否 --> 8["🌱 正常巡检 · 生长记录"]
+  7 --> 9["✈️ 自动 / 手动飞行喷洒<br/>水泵 6 档力度"]
+  9 --> 8
+  8 --> 10["💾 数据本地入库<br/>sqflite · 生长记录 / 影像"]
+  10 --> 11["📊 数据中心分析<br/>多模块聚合展示"]
+  11 --> 12["☁️ 云端同步<br/>论坛分享 · 排程协同"]
+  12 --> 13["🔄 经验回流模型训练<br/>持续迭代"]
+  13 -.-> 5
+
+  classDef start fill:#0e2a3a,stroke:#22d3ee,color:#fff;
+  classDef fly fill:#0d2e22,stroke:#34d399,color:#fff;
+  classDef ai fill:#2a0e2a,stroke:#f472b6,color:#fff;
+  classDef data fill:#1b2340,stroke:#a78bfa,color:#fff;
+  class 0,1,2,3 start;
+  class 4,7,9,8 fly;
+  class 5,6,13 ai;
+  class 10,11,12 data;
+      </div></div>
+    </section>
+
+  </main>
+</div>
+
+<footer>
+  护花使者 · 系统架构与流程图集 &nbsp;|&nbsp; 依据项目实际代码绘制 &nbsp;|&nbsp; 打开本文件即可浏览，点击各图右上角可导出 SVG / PNG 插入 PPT
+</footer>
+
+<script>
+  let zoom = 1;
+  const $ = s => document.querySelector(s);
+  const $$ = s => Array.from(document.querySelectorAll(s));
+
+  mermaid.initialize({
+    startOnLoad: true,
+    theme: 'dark',
+    securityLevel: 'loose',
+    themeVariables: {
+      background: 'transparent',
+      primaryColor: '#0e1a2f',
+      primaryTextColor: '#e6edf7',
+      primaryBorderColor: '#22d3ee',
+      lineColor: '#38bdf8',
+      secondaryColor: '#1b2340',
+      tertiaryColor: '#2a0e2a',
+      fontFamily: 'Segoe UI, PingFang SC, Microsoft YaHei, sans-serif',
+      fontSize: '14px'
+    },
+    flowchart: { curve: 'basis', htmlLabels: true, useMaxWidth: true, padding: 14 },
+    sequence: { actorMargin: 60, messageMargin: 40, mirrorActors: false }
+  });
+
+  /* ---- 动画开关 ---- */
+  const toggleBtn = $('#toggleAnim');
+  toggleBtn.addEventListener('click', () => {
+    document.body.classList.toggle('anim-off');
+    const off = document.body.classList.contains('anim-off');
+    toggleBtn.textContent = off ? '▶ 播放动画' : '⏸ 暂停动画';
+    toggleBtn.classList.toggle('active', !off);
+  });
+
+  /* ---- 缩放 ---- */
+  function applyZoom(){
+    $$('.diagram').forEach(el=>{ el.style.transform = `scale(${zoom})`; el.style.transformOrigin='top center'; });
+  }
+  $('#zoomIn').onclick = ()=>{ zoom = Math.min(2, +(zoom+0.1).toFixed(2)); applyZoom(); };
+  $('#zoomOut').onclick= ()=>{ zoom = Math.max(0.5, +(zoom-0.1).toFixed(2)); applyZoom(); };
+  $('#zoomReset').onclick=()=>{ zoom = 1; applyZoom(); };
+
+  /* ---- 序列化 SVG ---- */
+  function serialize(svg){
+    const clone = svg.cloneNode(true);
+    if(!clone.getAttribute('xmlns')) clone.setAttribute('xmlns','http://www.w3.org/2000/svg');
+    return new XMLSerializer().serializeToString(clone);
+  }
+  function download(name, blob){
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(()=>URL.revokeObjectURL(a.href), 2000);
+  }
+  function svgToPngDataUrl(svg, scale){
+    return new Promise((resolve)=>{
+      const xml = serialize(svg);
+      const svg64 = 'data:image/svg+xml;base64,' + btoa(unescape(encodeURIComponent(xml)));
+      const img = new Image();
+      img.onload = ()=>{
+        const w = svg.viewBox.baseVal.width || svg.width.baseVal.value || img.width;
+        const h = svg.viewBox.baseVal.height || svg.height.baseVal.value || img.height;
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.round(w*scale); canvas.height = Math.round(h*scale);
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#05070f';
+        ctx.fillRect(0,0,canvas.width,canvas.height);
+        ctx.drawImage(img,0,0,canvas.width,canvas.height);
+        resolve(canvas.toDataURL('image/png'));
+      };
+      img.onerror = ()=>resolve(null);
+      img.src = svg64;
+    });
+  }
+
+  /* ---- 导出自定义 SVG ---- */
+  function exportSvg(id, name){
+    const svg = document.getElementById(id);
+    download(name + '.svg', new Blob([serialize(svg)], {type:'image/svg+xml'}));
+  }
+  async function exportPng(id, name, scale){
+    const svg = document.getElementById(id);
+    const url = await svgToPngDataUrl(svg, scale||2);
+    if(!url) return alert('导出失败，请重试');
+    const a=document.createElement('a'); a.href=url; a.download=name+'.png'; a.click();
+  }
+  window.exportSvg = exportSvg; window.exportPng = exportPng;
+
+  /* ---- 导出 Mermaid 图 ---- */
+  async function exportMermaid(id, name, fmt){
+    const svg = document.querySelector('#'+id+' svg');
+    if(!svg){ alert('图表尚未渲染完成，请稍候'); return; }
+    if(fmt==='svg'){
+      download(name+'.svg', new Blob([serialize(svg)], {type:'image/svg+xml'}));
+    }else{
+      const url = await svgToPngDataUrl(svg, 2);
+      const a=document.createElement('a'); a.href=url; a.download=name+'.png'; a.click();
+    }
+  }
+  window.exportMermaid = exportMermaid;
+
+  /* ---- 导出全部 ---- */
+  const allTargets = [
+    ['overview-svg','01-系统总体架构', false],
+    ['m2','02-通信时序', true],
+    ['m3','03-APP分层架构', true],
+    ['m4','04-飞控固件管线', true],
+    ['m5','05-视觉图传链路', true],
+    ['m6','06-AI模型全流程', true],
+    ['m7','07-APP启动初始化', true],
+    ['m8','08-植保作业端到端', true]
+  ];
+  async function exportAll(fmt){
+    for(const [id,name,isMermaid] of allTargets){
+      const svg = isMermaid ? document.querySelector('#'+id+' svg') : document.getElementById(id);
+      if(!svg){ console.warn('skip',id); continue; }
+      if(fmt==='svg'){
+        download(name+'.svg', new Blob([serialize(svg)], {type:'image/svg+xml'}));
+      }else{
+        const url = await svgToPngDataUrl(svg,2);
+        if(url){ const a=document.createElement('a'); a.href=url; a.download=name+'.png'; a.click(); }
+      }
+      await new Promise(r=>setTimeout(r,350));
+    }
+  }
+  $('#exportAllPng').onclick = ()=>exportAll('png');
+  $('#exportAllSvg').onclick = ()=>exportAll('svg');
+</script>
+</body>
+</html>

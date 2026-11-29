@@ -1,5 +1,6 @@
 // P4 → 飞控 SPI 图传桥（UDP 单播版）
-// 接线：P4 GPIO20/21/22 (SCLK/MOSI/CS) → 飞控 GPIO13/14/11，必须共地
+// 接线：双 C 口 USB 直连，P4 OTG 口（主机）→ 飞控 USB-C（USB-Serial-JTAG 设备）。
+// 差分信号抗电机干扰远优于杜邦线 SPI；数据协议与原 SPI 完全一致
 // 输入：P4 发 'H''V' + type(2) + len32 + H.264 Annex-B
 // 输出：手机 APP 每秒发一次订阅包 "HVS1" 到 8889，飞控把视频按 1400 字节分段单播回手机
 //
@@ -13,17 +14,11 @@
 #include <WiFi.h>
 #include <WiFiUdp.h>
 #include <string.h>
-#include "driver/spi_slave.h"
-#include "esp_heap_caps.h"
+#include "driver/usb_serial_jtag.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/queue.h"
 
-#define VB_SCLK      13
-#define VB_MOSI      14
-#define VB_CS        11
-#define VB_CHUNK     2048
-#define VB_QUEUE     4
 #define VB_UDP_PORT  8889
 #define VB_SEG_MAX   1400
 #define VB_TXQ_LEN   40   // 40*1412≈56KB，刚好能吃下 IDR 突发
@@ -327,67 +322,37 @@ static void videoBridgeTask(void* arg)
 {
     (void)arg;
 
-    spi_bus_config_t buscfg = {};
-    buscfg.mosi_io_num = VB_MOSI;
-    buscfg.miso_io_num = -1;
-    buscfg.sclk_io_num = VB_SCLK;
-    buscfg.quadwp_io_num = -1;
-    buscfg.quadhd_io_num = -1;
-    buscfg.max_transfer_sz = VB_CHUNK;
-
-    spi_slave_interface_config_t slvcfg = {};
-    slvcfg.spics_io_num = VB_CS;
-    slvcfg.flags = 0;
-    slvcfg.queue_size = VB_QUEUE;
-    slvcfg.mode = 0;
-
-    if (spi_slave_initialize(SPI2_HOST, &buscfg, &slvcfg, SPI_DMA_CH_AUTO) != ESP_OK) {
-        printf("[VB] spi_slave_initialize failed\n");
-        vTaskDelete(nullptr);
-        return;
+    // USB-Serial-JTAG 是 P4→飞控的图传数据入口（双 C 口直连）。
+    // Arduino 核心可能已经装过该驱动（HWCDC），重复安装返回 INVALID_STATE 属正常
+    usb_serial_jtag_driver_config_t usb_cfg = {
+        .tx_buffer_size = 2048,
+        .rx_buffer_size = 8192,
+    };
+    if (usb_serial_jtag_driver_install(&usb_cfg) != ESP_OK) {
+        printf("[VB] usb-serial-jtag driver already installed, continue\n");
+        fflush(stdout);
     }
 
-    uint8_t* bufs[VB_QUEUE] = {};
-    spi_slave_transaction_t trans[VB_QUEUE] = {};
-
-    for (int i = 0; i < VB_QUEUE; i++) {
-        bufs[i] = (uint8_t*)heap_caps_malloc(VB_CHUNK, MALLOC_CAP_DMA);
-        if (!bufs[i]) {
-            vTaskDelete(nullptr);
-            return;
-        }
-        trans[i].length = VB_CHUNK * 8;
-        trans[i].rx_buffer = bufs[i];
-        spi_slave_queue_trans(SPI2_HOST, &trans[i], portMAX_DELAY);
-    }
-    printf("[VB] spi ready heap=%u dma=%u\n",
-           (unsigned)ESP.getFreeHeap(),
-           (unsigned)heap_caps_get_free_size(MALLOC_CAP_DMA));
+    uint8_t tmp[256];
 
     uint32_t statT = millis();
     uint32_t statBytes = 0;
 
     while (true) {
-        spi_slave_transaction_t* r = nullptr;
-        if (spi_slave_get_trans_result(SPI2_HOST, &r, pdMS_TO_TICKS(100)) == ESP_OK && r) {
-            const int n = (int)(r->trans_len / 8);
-            const uint8_t* p = (const uint8_t*)r->rx_buffer;
-            for (int i = 0; i < n; i++) {
-                feed_byte(p[i]);
-            }
-            statBytes += (uint32_t)n;
-            spi_slave_queue_trans(SPI2_HOST, r, portMAX_DELAY);
+        const int n = usb_serial_jtag_read_bytes(tmp, sizeof(tmp), pdMS_TO_TICKS(20));
+        for (int i = 0; i < n; i++) {
+            feed_byte(tmp[i]);
         }
+        statBytes += (uint32_t)n;
 
-        // 每 5 秒打印 SPI 吞吐：0 表示 P4 没在推流（未上电/没接好）
+        // 每 5 秒打印 USB 吞吐：0 表示 P4 没在推流（未上电/C 口没接好）
         const uint32_t nowMs = millis();
         if (nowMs - statT >= 5000) {
-            printf("[VB] spi %u B/s sps=%u pps=%u idr=%u p=%u heap=%u dma=%u\n",
+            printf("[VB] usb %u B/s sps=%u pps=%u idr=%u p=%u heap=%u\n",
                    (unsigned)(statBytes * 1000 / (nowMs - statT)),
                    (unsigned)s_cnt_sps, (unsigned)s_cnt_pps,
                    (unsigned)s_cnt_idr, (unsigned)s_cnt_slice,
-                   (unsigned)ESP.getFreeHeap(),
-                   (unsigned)heap_caps_get_free_size(MALLOC_CAP_DMA));
+                   (unsigned)ESP.getFreeHeap());
             fflush(stdout);
             statT = nowMs;
             statBytes = 0;
@@ -408,6 +373,6 @@ void videoBridgeBegin()
     printf("[VB] tx queue %u seg, heap=%u\n", (unsigned)VB_TXQ_LEN, (unsigned)ESP.getFreeHeap());
     fflush(stdout);
     xTaskCreatePinnedToCore(videoTxTask, "video_tx", 5120, nullptr, 1, nullptr, 0);
-    // SPI 接收任务优先级更高，保证 20MHz 下事务总能及时重新入队
+    // USB 接收任务优先级高于图传发送任务；pidTask(10) 与遥控 UDP(3) 永远更高
     xTaskCreatePinnedToCore(videoBridgeTask, "video_bridge", 5120, nullptr, 2, nullptr, 0);
 }

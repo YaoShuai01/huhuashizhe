@@ -18,7 +18,7 @@
 #include "esp_timer.h"
 #include "nvs_flash.h"
 #include "driver/usb_serial_jtag.h"
-#include "driver/spi_master.h"
+#include "usb/usb_host.h"
 #include "driver/ppa.h"
 #include "esp_cache.h"
 #include "linux/videodev2.h"
@@ -52,11 +52,9 @@ static const char *TAG = "P4H264";
 #define PPA_OFF_X       (((SRC_WIDTH - PPA_CROP_W) / 2) & ~1u)
 #define PPA_OFF_Y       (((SRC_HEIGHT - PPA_CROP_H) / 2) & ~1u)
 
-/* P4 → 飞控 SPI（4 根线） */
-#define PIN_SPI_SCLK    20
-#define PIN_SPI_MOSI    21
-#define PIN_SPI_CS      22
-#define SPI_CHUNK       2048
+/* P4 → 飞控：双 C 口 USB 直连（P4 OTG 口作主机，飞控 USB-Serial-JTAG 作 CDC 设备）。
+ * 差分信号抗电机干扰远优于杜邦线 SPI；飞控固件的收发逻辑保持不变 */
+#define CDC_CHUNK       1024
 
 static void fourcc_str(uint32_t f, char out[5]) {
     out[0] = (char)(f & 0xff);
@@ -97,53 +95,147 @@ static void dump_frame(const uint8_t *buf, int w, int h)
 }
 #endif
 
-static spi_device_handle_t s_spi = NULL;
-static uint8_t s_spi_buf[SPI_CHUNK] __attribute__((aligned(4)));
+static usb_host_client_handle_t s_client = NULL;
+static usb_device_handle_t s_fc_dev = NULL;
+static usb_transfer_t *s_tx = NULL;
+static uint8_t s_bulk_ep = 0;
+static uint16_t s_ep_mps = 64;
+static volatile bool s_fc_ready = false;
+static volatile bool s_tx_done = false;
 
-static bool spi_bridge_init(void)
+static void tx_done_cb(usb_transfer_t *t)
 {
-    spi_bus_config_t buscfg = {
-        .mosi_io_num = PIN_SPI_MOSI,
-        .miso_io_num = -1,
-        .sclk_io_num = PIN_SPI_SCLK,
-        .quadwp_io_num = -1,
-        .quadhd_io_num = -1,
-        .max_transfer_sz = SPI_CHUNK,
+    (void)t;
+    s_tx_done = true;
+}
+
+/* 飞控接入/拔出事件（运行在 usb_host 客户端任务上下文） */
+static void fc_client_event_cb(const usb_host_client_event_msg_t *msg, void *arg)
+{
+    (void)arg;
+    if (msg->event == USB_HOST_CLIENT_EVENT_NEW_DEV) {
+        if (s_fc_ready || s_fc_dev) return;
+        if (usb_host_device_open(s_client, msg->new_dev.address, &s_fc_dev) != ESP_OK) {
+            return;
+        }
+        // 解析配置描述符，找 CDC 数据接口（class 0x0A）的 bulk OUT 端点
+        const usb_config_desc_t *cfg = NULL;
+        if (usb_host_get_active_config_descriptor(s_fc_dev, &cfg) == ESP_OK) {
+            const uint8_t *p = (const uint8_t *)cfg;
+            const uint8_t *end = p + cfg->wTotalLength;
+            int cur_class = -1;
+            while (p + 2 <= end) {
+                const uint8_t len = p[0], type = p[1];
+                if (len < 2 || p + len > end) break;
+                if (type == 0x04 && len >= 9) {
+                    cur_class = p[5];
+                } else if (type == 0x05 && len >= 7) {
+                    const uint8_t addr = p[2], attr = p[3];
+                    const uint16_t mps = p[4] | ((uint16_t)p[5] << 8);
+                    if (cur_class == 0x0A && (attr & 0x03) == 0x02 && (addr & 0x80) == 0) {
+                        s_bulk_ep = addr;
+                        if (mps) s_ep_mps = mps;
+                    }
+                }
+                p += len;
+            }
+        }
+        if (s_bulk_ep) {
+            usb_transfer_t *t = NULL;
+            if (usb_host_transfer_alloc(2048, 0, &t) == ESP_OK) {
+                s_tx = t;
+                s_fc_ready = true;
+                ESP_LOGI(TAG, "飞控 USB 已就绪 bulk_ep=0x%02x mps=%u", s_bulk_ep, s_ep_mps);
+            } else {
+                ESP_LOGW(TAG, "传输缓冲分配失败");
+            }
+        } else {
+            ESP_LOGW(TAG, "设备无 CDC 数据端点，忽略");
+            usb_host_device_close(s_client, s_fc_dev);
+            s_fc_dev = NULL;
+        }
+    } else if (msg->event == USB_HOST_CLIENT_EVENT_DEV_GONE) {
+        if (s_fc_dev && msg->dev_gone.dev_hdl == s_fc_dev) {
+            s_fc_ready = false;
+            s_fc_dev = NULL;
+            s_bulk_ep = 0;
+            ESP_LOGW(TAG, "飞控 USB 断开");
+        }
+    }
+}
+
+/* USB 主机事件泵：设备枚举、传输完成都在这里分发 */
+static void usb_client_task(void *arg)
+{
+    while (1) {
+        usb_host_client_handle_events(s_client, portMAX_DELAY);
+    }
+}
+
+static bool cdc_bridge_init(void)
+{
+    usb_host_config_t hcfg = {
+        .skip_phy_setup = false,
+        .intr_flags = ESP_INTR_FLAG_LEVEL1,
     };
-    if (spi_bus_initialize(SPI2_HOST, &buscfg, SPI_DMA_CH_AUTO) != ESP_OK) {
-        ESP_LOGW(TAG, "SPI 总线初始化失败");
+    if (usb_host_install(&hcfg) != ESP_OK) {
+        ESP_LOGW(TAG, "USB 主机栈安装失败");
         return false;
     }
-    spi_device_interface_config_t devcfg = {
-        // 20MHz 在长杜邦线上容易误码；装机后有电机/电调干扰，降到 8MHz 换取抗扰余量
-        // （视频峰值 2.24Mbps，8MHz SPI 容量 8Mbps，余量充足）
-        .clock_speed_hz = 8 * 1000 * 1000,
-        .mode = 0,
-        .spics_io_num = PIN_SPI_CS,
-        .queue_size = 1,
+    usb_host_client_config_t ccfg = {
+        .is_synchronous = false,
+        .max_num_event_msg = 5,
+        .async = { .client_event_callback = fc_client_event_cb, .callback_arg = NULL },
     };
-    if (spi_bus_add_device(SPI2_HOST, &devcfg, &s_spi) != ESP_OK) {
-        ESP_LOGW(TAG, "SPI 设备添加失败");
+    if (usb_host_client_register(&ccfg, &s_client) != ESP_OK) {
+        ESP_LOGW(TAG, "USB 客户端注册失败");
         return false;
     }
-    ESP_LOGI(TAG, "SPI 桥就绪: SCLK=%d MOSI=%d CS=%d 20MHz",
-             PIN_SPI_SCLK, PIN_SPI_MOSI, PIN_SPI_CS);
+    if (xTaskCreatePinnedToCore(usb_client_task, "usb_host", 4096, NULL, 5, NULL, 0) != pdPASS) {
+        ESP_LOGW(TAG, "USB 客户端任务创建失败");
+        return false;
+    }
+    ESP_LOGI(TAG, "USB 主机就绪，等待飞控插入（VID 303A PID 1001）");
     return true;
 }
 
-static bool spi_bridge_send(const uint8_t *buf, uint32_t len)
+static bool cdc_send_frame(const uint8_t *buf, uint32_t len)
 {
-    if (!s_spi) return false;
-    uint32_t off = 0;
-    while (off < len) {
-        uint32_t n = len - off;
-        if (n > SPI_CHUNK) n = SPI_CHUNK;
-        memcpy(s_spi_buf, buf + off, n);
-        spi_transaction_t t = { 0 };
-        t.length = n * 8;
-        t.tx_buffer = s_spi_buf;
-        if (spi_device_transmit(s_spi, &t) != ESP_OK) return false;
-        off += n;
+    if (!s_fc_ready || !s_tx || !s_fc_dev) return false;
+
+    // 单次 bulk 传输（超过端点 MPS 时栈自动拆包）
+    const int64_t deadline = 1000000;   // 1 秒
+    uint8_t hdr[8] = {
+        'H', 'V', 0x02,
+        (uint8_t)(len), (uint8_t)(len >> 8),
+        (uint8_t)(len >> 16), (uint8_t)(len >> 24), 0
+    };
+    const uint8_t *chunks[2] = { hdr, buf };
+    const uint32_t lens[2] = { sizeof(hdr), len };
+    for (int c = 0; c < 2; c++) {
+        uint32_t off = 0;
+        while (off < lens[c]) {
+            uint32_t n = lens[c] - off;
+            if (n > 1024) n = 1024;
+            memcpy(s_tx->data_buffer, chunks[c] + off, n);
+            s_tx->num_bytes = (int)n;
+            s_tx->device_handle = s_fc_dev;
+            s_tx->bEndpointAddress = s_bulk_ep;
+            s_tx->callback = tx_done_cb;
+            s_tx->context = NULL;
+            s_tx_done = false;
+            if (usb_host_transfer_submit(s_tx) != ESP_OK) {
+                return false;
+            }
+            const int64_t t0 = esp_timer_get_time();
+            while (!s_tx_done) {
+                if (esp_timer_get_time() - t0 > deadline) {
+                    return false;
+                }
+                vTaskDelay(1);
+            }
+            off += n;
+        }
     }
     return true;
 }
@@ -167,16 +259,6 @@ static bool send_nal(const uint8_t *buf, uint32_t len)
         sent += n;
     }
     return true;
-}
-
-static bool spi_send_frame(const uint8_t *buf, uint32_t len)
-{
-    uint8_t hdr[8] = {
-        'H', 'V', 0x02,
-        (uint8_t)(len), (uint8_t)(len >> 8),
-        (uint8_t)(len >> 16), (uint8_t)(len >> 24), 0
-    };
-    return spi_bridge_send(hdr, sizeof(hdr)) && spi_bridge_send(buf, len);
 }
 
 void app_main(void)
@@ -280,7 +362,7 @@ void app_main(void)
         return;
     }
 
-    const bool spi_ok = spi_bridge_init();
+    const bool cdc_ok = cdc_bridge_init();
 
     struct v4l2_requestbuffers req;
     memset(&req, 0, sizeof(req));
@@ -318,14 +400,14 @@ void app_main(void)
         return;
     }
 
-    if (!spi_ok) {
+    if (!cdc_ok) {
         ESP_LOGI(TAG, "等待电脑打开原生 USB 口（COM7）...");
         while (!usb_serial_jtag_is_connected()) {
             vTaskDelay(pdMS_TO_TICKS(500));
         }
     }
-    ESP_LOGI(TAG, "开始 H.264 推流（USB=%d SPI=%d）",
-             (int)usb_serial_jtag_is_connected(), (int)spi_ok);
+    ESP_LOGI(TAG, "开始 H.264 推流（USB日志=%d CDC桥=%d）",
+             (int)usb_serial_jtag_is_connected(), (int)cdc_ok);
 
     int64_t stat_t0 = esp_timer_get_time();
     int frames = 0;
@@ -411,8 +493,8 @@ void app_main(void)
         esp_h264_err_t er = esp_h264_enc_process(enc, &in, &out);
         if (er == ESP_H264_ERR_OK && out.length > 0) {
             bool usb_ok = usb_serial_jtag_is_connected() && send_nal(out_buf, out.length);
-            bool spi_frame_ok = spi_ok && spi_send_frame(out_buf, out.length);
-            if (usb_ok || spi_frame_ok) {
+            bool cdc_frame_ok = cdc_ok && cdc_send_frame(out_buf, out.length);
+            if (usb_ok || cdc_frame_ok) {
                 frames++;
                 bytes += out.length;
             } else {
