@@ -1,4 +1,4 @@
-/// 护花使者 APP - 单元测试套件
+/// 云端田哨 APP - 单元测试套件
 /// 测试数据模型、服务工具方法、本地存储
 import 'package:flutter_test/flutter_test.dart';
 import 'dart:convert';
@@ -629,8 +629,8 @@ void main() {
       });
 
       test('appName正确', () {
-        const appName = '护花使者';
-        expect(appName, '护花使者');
+        const appName = '云端田哨';
+        expect(appName, '云端田哨');
         expect(appName.length, 4);
         expect(appName.isNotEmpty, true);
       });

@@ -33,9 +33,9 @@ class AiChatService {
   static const _model = 'mimo-v2.6-flash'; // v2.5已下线（平台2026-11升级到v2.6系列）
   static const _apiKey = 'sk-cmg9hlk0p32xk3zvwlx3q1ui4q4b5qql3qua554jfl5lshef';
 
-  /// 护花使者智能体系统提示词
+  /// 云端田哨智能体系统提示词
   static const _systemPrompt = '''
-你是"护花使者"智能植保助手，专门为植保无人机飞手提供专业建议。
+你是"云端田哨"智能植保助手，专门为植保无人机飞手提供专业建议。
 
 你的身份定位：
 - 你是植保无人机领域的AI专家，精通农药喷洒、病虫害防治、飞行作业规划

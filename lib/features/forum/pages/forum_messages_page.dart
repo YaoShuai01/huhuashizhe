@@ -94,9 +94,10 @@ class _ForumMessagesPageState extends State<ForumMessagesPage> {
                 child: Text(
                   '全部已读',
                   style: TextStyle(
-                    color: hasUnread
-                        ? AppColors.textOnPrimary
-                        : AppColors.textOnPrimary.withValues(alpha: 0.5),
+                    color:
+                        hasUnread
+                            ? AppColors.textOnPrimary
+                            : AppColors.textOnPrimary.withValues(alpha: 0.5),
                     fontWeight: FontWeight.w600,
                   ),
                 ),
@@ -108,15 +109,18 @@ class _ForumMessagesPageState extends State<ForumMessagesPage> {
       body: AnimatedBuilder(
         animation: repository,
         builder: (context, _) {
-          final likeMessages =
-              repository.messagesOf(ForumMessageKind.like);
-          final replyMessages =
-              repository.messagesOf(ForumMessageKind.reply);
-          final favoriteMessages =
-              repository.messagesOf(ForumMessageKind.favorite);
+          final likeMessages = repository.messagesOf(ForumMessageKind.like);
+          final replyMessages = repository.messagesOf(ForumMessageKind.reply);
+          final favoriteMessages = repository.messagesOf(
+            ForumMessageKind.favorite,
+          );
+          final violationMessages = repository.messagesOf(
+            ForumMessageKind.moderation,
+          );
           final messages = switch (_kind) {
             ForumMessageKind.reply => replyMessages,
             ForumMessageKind.favorite => favoriteMessages,
+            ForumMessageKind.moderation => violationMessages,
             _ => likeMessages,
           };
 
@@ -129,45 +133,70 @@ class _ForumMessagesPageState extends State<ForumMessagesPage> {
                 children: [
                   Padding(
                     padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
-                    child: Row(
+                    child: Column(
                       children: [
-                        Expanded(
-                          child: ForumMessageCategoryCard(
-                            label: '点赞',
-                            icon: Icons.thumb_up_alt_outlined,
-                            color: _likeColor,
-                            selected: _kind == ForumMessageKind.like,
-                            unreadCount: _unreadCount(likeMessages),
-                            onTap: () => setState(
-                              () => _kind = ForumMessageKind.like,
+                        Row(
+                          children: [
+                            Expanded(
+                              child: ForumMessageCategoryCard(
+                                label: '点赞',
+                                icon: Icons.thumb_up_alt_outlined,
+                                color: _likeColor,
+                                selected: _kind == ForumMessageKind.like,
+                                unreadCount: _unreadCount(likeMessages),
+                                onTap:
+                                    () => setState(
+                                      () => _kind = ForumMessageKind.like,
+                                    ),
+                              ),
                             ),
-                          ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: ForumMessageCategoryCard(
+                                label: '收藏',
+                                icon: Icons.bookmark_border,
+                                color: _favoriteColor,
+                                selected: _kind == ForumMessageKind.favorite,
+                                unreadCount: _unreadCount(favoriteMessages),
+                                onTap:
+                                    () => setState(
+                                      () => _kind = ForumMessageKind.favorite,
+                                    ),
+                              ),
+                            ),
+                          ],
                         ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: ForumMessageCategoryCard(
-                            label: '收藏',
-                            icon: Icons.bookmark_border,
-                            color: _favoriteColor,
-                            selected: _kind == ForumMessageKind.favorite,
-                            unreadCount: _unreadCount(favoriteMessages),
-                            onTap: () => setState(
-                              () => _kind = ForumMessageKind.favorite,
+                        const SizedBox(height: 8),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: ForumMessageCategoryCard(
+                                label: '回复',
+                                icon: Icons.chat_bubble_outline,
+                                color: _replyColor,
+                                selected: _kind == ForumMessageKind.reply,
+                                unreadCount: _unreadCount(replyMessages),
+                                onTap:
+                                    () => setState(
+                                      () => _kind = ForumMessageKind.reply,
+                                    ),
+                              ),
                             ),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: ForumMessageCategoryCard(
-                            label: '回复',
-                            icon: Icons.chat_bubble_outline,
-                            color: _replyColor,
-                            selected: _kind == ForumMessageKind.reply,
-                            unreadCount: _unreadCount(replyMessages),
-                            onTap: () => setState(
-                              () => _kind = ForumMessageKind.reply,
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: ForumMessageCategoryCard(
+                                label: '违规提醒',
+                                icon: Icons.shield_outlined,
+                                color: AppColors.error,
+                                selected: _kind == ForumMessageKind.moderation,
+                                unreadCount: _unreadCount(violationMessages),
+                                onTap:
+                                    () => setState(
+                                      () => _kind = ForumMessageKind.moderation,
+                                    ),
+                              ),
                             ),
-                          ),
+                          ],
                         ),
                       ],
                     ),
@@ -208,6 +237,7 @@ class _ForumMessagesPageState extends State<ForumMessagesPage> {
                         text: switch (_kind) {
                           ForumMessageKind.reply => '暂无回复消息',
                           ForumMessageKind.favorite => '暂无收藏消息',
+                          ForumMessageKind.moderation => '暂无违规提醒',
                           _ => '暂无点赞消息',
                         },
                       ),

@@ -209,7 +209,7 @@ class _SchedulePageState extends State<SchedulePage>
             (ctx) => AlertDialog(
               title: const Text('通知权限未开启'),
               content: const Text(
-                '请在系统设置中允许“护花使者”发送通知，并关闭省电限制，否则协管前一天 17:00 可能收不到提醒。',
+                '请在系统设置中允许“云端田哨”发送通知，并关闭省电限制，否则协管前一天 17:00 可能收不到提醒。',
               ),
               actions: [
                 TextButton(

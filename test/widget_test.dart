@@ -8,14 +8,14 @@ void main() {
       const ProviderScope(
         child: MaterialApp(
           home: Scaffold(
-            body: Center(child: Text('护花使者')),
+            body: Center(child: Text('云端田哨')),
           ),
         ),
       ),
     );
 
     await tester.pump();
-    expect(find.text('护花使者'), findsOneWidget);
+    expect(find.text('云端田哨'), findsOneWidget);
   });
 
   testWidgets('Counter increments smoke test', (WidgetTester tester) async {

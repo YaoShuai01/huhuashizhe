@@ -5,7 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:image/image.dart' as img;
 import 'package:path_provider/path_provider.dart';
 
-/// 护花使者自研轻量加密图像容器（.ys 后缀）
+/// 云端田哨自研轻量加密图像容器（.ys 后缀）
 ///
 /// 格式（v1）：
 ///   [0-1]  魔数 'Y''S'

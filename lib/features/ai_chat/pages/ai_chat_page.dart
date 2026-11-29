@@ -159,7 +159,7 @@ class _AiChatPageState extends ConsumerState<AiChatPage> {
             ),
             const SizedBox(height: 8),
             const Text(
-              '我是护花使者的智能助手，可以帮你：\n诊断病虫害、推荐农药方案、规划飞行参数',
+              '我是云端田哨的智能助手，可以帮你：\n诊断病虫害、推荐农药方案、规划飞行参数',
               textAlign: TextAlign.center,
               style: TextStyle(fontSize: 14, color: AppColors.textSecondary, height: 1.6),
             ),

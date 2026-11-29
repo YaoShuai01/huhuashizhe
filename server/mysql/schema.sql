@@ -92,7 +92,7 @@ CREATE TABLE IF NOT EXISTS forum_messages (
   id         BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
   user_id    INT UNSIGNED    NOT NULL COMMENT '接收者',
   actor_id   INT UNSIGNED             DEFAULT NULL COMMENT '触发者',
-  kind       ENUM('like', 'reply', 'favorite') NOT NULL,
+  kind       ENUM('like', 'reply', 'favorite', 'violation') NOT NULL,
   post_id    BIGINT UNSIGNED          DEFAULT NULL,
   title      VARCHAR(120)    NOT NULL,
   body       VARCHAR(255)    NOT NULL,

@@ -321,6 +321,11 @@ app.post(
 
     const bannedPostWord = findBannedWord(title, content, ...tags);
     if (bannedPostWord) {
+      await notifyViolation({
+        userId,
+        title: '发布未通过审核',
+        body: `你的帖子包含违规词「${bannedPostWord}」，未发布成功，请修改后重新提交。`,
+      });
       return res
         .status(400)
         .json({ error: `内容包含屏蔽词「${bannedPostWord}」` });
@@ -427,6 +432,12 @@ app.post(
 
     const bannedReplyWord = findBannedWord(content);
     if (bannedReplyWord) {
+      await notifyViolation({
+        userId,
+        postId,
+        title: '评论未通过审核',
+        body: `你的评论包含违规词「${bannedReplyWord}」，未发布成功，请修改后重新提交。`,
+      });
       return res
         .status(400)
         .json({ error: `内容包含屏蔽词「${bannedReplyWord}」` });
@@ -676,7 +687,7 @@ app.delete(
     }
 
     const [posts] = await pool.execute(
-      'SELECT id, user_id FROM posts WHERE id = ?',
+      'SELECT id, user_id, title FROM posts WHERE id = ?',
       [postId],
     );
     if (posts.length === 0) {
@@ -687,6 +698,16 @@ app.delete(
       !(await isForumAdmin(userId))
     ) {
       return res.status(403).json({ error: '只能删除自己的帖子' });
+    }
+
+    // 管理员删除他人帖子时，给作者发一条违规提醒
+    if (Number(posts[0].user_id) !== userId) {
+      await notifyViolation({
+        userId: Number(posts[0].user_id),
+        postId,
+        title: '帖子已被删除',
+        body: `你的帖子《${clip(posts[0].title, 40)}》因违反社区规范已被管理员删除。`,
+      });
     }
 
     // 评论、点赞、收藏随外键级联删除
@@ -710,7 +731,7 @@ app.delete(
     }
 
     const [rows] = await pool.execute(
-      'SELECT id, user_id FROM replies WHERE id = ?',
+      'SELECT id, user_id, post_id, content FROM replies WHERE id = ?',
       [replyId],
     );
     if (rows.length === 0) {
@@ -721,6 +742,16 @@ app.delete(
       !(await isForumAdmin(userId))
     ) {
       return res.status(403).json({ error: '只能删除自己的评论' });
+    }
+
+    // 管理员删除他人评论时，给作者发一条违规提醒
+    if (Number(rows[0].user_id) !== userId) {
+      await notifyViolation({
+        userId: Number(rows[0].user_id),
+        postId: rows[0].post_id,
+        title: '评论已被删除',
+        body: `你的评论「${clip(rows[0].content, 40)}」因违反社区规范已被管理员删除。`,
+      });
     }
 
     // 回复该评论的内容随外键级联删除
@@ -782,6 +813,19 @@ app.post(
     res.status(201).json({ reported: true });
   }),
 );
+
+// 给用户写一条违规提醒（内容被拦截或删除时使用），写入失败不影响主流程
+async function notifyViolation({ userId, postId = null, title, body }) {
+  try {
+    await pool.execute(
+      `INSERT INTO forum_messages (user_id, actor_id, kind, post_id, title, body)
+       VALUES (?, NULL, 'violation', ?, ?, ?)`,
+      [userId, postId, clip(title, 120), clip(body, 255)],
+    );
+  } catch (error) {
+    console.error('违规提醒写入失败:', error.message);
+  }
+}
 
 // GET /api/messages?userId=1&limit=50
 app.get(
@@ -921,6 +965,19 @@ async function ensureSchema() {
   if (!existing.has('replies.audio_duration')) {
     await pool.query(
       "ALTER TABLE replies ADD COLUMN audio_duration INT UNSIGNED DEFAULT NULL COMMENT '语音时长（毫秒）' AFTER audio_url",
+    );
+  }
+
+  // 消息类型补充违规提醒，旧库需要扩展 ENUM
+  const [kindColumn] = await pool.query(
+    `SELECT COLUMN_TYPE AS type FROM information_schema.COLUMNS
+      WHERE TABLE_SCHEMA = DATABASE()
+        AND TABLE_NAME = 'forum_messages' AND COLUMN_NAME = 'kind'
+      LIMIT 1`,
+  );
+  if (kindColumn.length > 0 && !kindColumn[0].type.includes('violation')) {
+    await pool.query(
+      "ALTER TABLE forum_messages MODIFY kind ENUM('like', 'reply', 'favorite', 'violation') NOT NULL",
     );
   }
 }

@@ -505,7 +505,7 @@ class InMemoryForumRepository extends ForumRepository {
       ForumPost(
         id: 'seed_1',
         section: '农友留言区',
-        title: '第一次用护花使者，求作业参数参考',
+        title: '第一次用云端田哨，求作业参数参考',
         content: '水稻田，3 米高度、4 米每秒、行距 5 米，这样设置合理吗？有没有老哥指点一下。',
         author: '种田的老张',
         createdAt: now.subtract(const Duration(minutes: 18)),
@@ -597,7 +597,7 @@ class InMemoryForumRepository extends ForumRepository {
         id: 'msg_like_1',
         kind: ForumMessageKind.like,
         title: '农友 种田的老张 赞了你的帖子',
-        body: '「第一次使用护花使者，求作业参数参考」',
+        body: '「第一次使用云端田哨，求作业参数参考」',
         createdAt: now.subtract(const Duration(minutes: 25)),
         unread: true,
       ),

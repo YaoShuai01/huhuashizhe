@@ -677,7 +677,7 @@ class _GpsSpeedometerPageState extends State<GpsSpeedometerPage>
             ),
             const SizedBox(height: 6),
             Text(
-              '请在系统设置中允许“护花使者”使用位置信息',
+              '请在系统设置中允许“云端田哨”使用位置信息',
               textAlign: TextAlign.center,
               style: TextStyle(color: _textSecondary, fontSize: 12),
             ),

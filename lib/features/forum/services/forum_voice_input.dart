@@ -1,14 +1,16 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io' show Directory, File;
+import 'dart:io' show File;
 
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:record/record.dart';
 
 import '../../auth/data/auth_api.dart';
+import '../../auth/data/auth_session.dart';
 
 /// 语音输入状态
 enum ForumVoiceStatus { idle, listening, processing, error }
@@ -39,6 +41,9 @@ final ValueNotifier<ForumVoiceDialect> forumVoiceDialectInput =
 /// 语音识别接口：所有页面通过该接口使用语音输入，
 /// 外部可替换为第三方识别服务或测试替身
 abstract class ForumVoiceRecognizer {
+  /// 当前设备 / 服务是否可用，不可用时上层可换其他实现
+  Future<bool> isAvailable() async => true;
+
   /// 开始识别，识别到的文字通过 [onText] 回调（含实时中间结果）
   Future<bool> start({
     required ValueChanged<String> onText,
@@ -84,6 +89,16 @@ class PlatformForumVoiceRecognizer implements ForumVoiceRecognizer {
         _onStatus?.call(ForumVoiceStatus.error, text);
     }
     return null;
+  }
+
+  @override
+  Future<bool> isAvailable() async {
+    try {
+      return await _channel.invokeMethod<bool>('isAvailable') ?? false;
+    } catch (_) {
+      // 通道不可用（如桌面端）视为系统识别不可用
+      return false;
+    }
   }
 
   @override
@@ -156,6 +171,9 @@ class CloudForumVoiceRecognizer implements ForumVoiceRecognizer {
       base.endsWith('/') ? base.substring(0, base.length - 1) : base;
 
   @override
+  Future<bool> isAvailable() async => true;
+
+  @override
   Future<bool> start({
     required ValueChanged<String> onText,
     required ForumVoiceStatusHandler onStatus,
@@ -172,8 +190,9 @@ class CloudForumVoiceRecognizer implements ForumVoiceRecognizer {
     _onText = onText;
     _onStatus = onStatus;
     _dialect = dialect;
+    final dir = await getTemporaryDirectory();
     _path =
-        '${Directory.systemTemp.path}/forum_voice_'
+        '${dir.path}/forum_voice_'
         '${DateTime.now().microsecondsSinceEpoch}.pcm';
     try {
       await _recorder.start(
@@ -239,9 +258,14 @@ class CloudForumVoiceRecognizer implements ForumVoiceRecognizer {
     }
 
     try {
+      final me = AuthSession.instance.user.value;
       final response = await _dio.post<Map<String, dynamic>>(
         '/api/asr',
-        data: {'audio': base64Encode(bytes), 'dialect': _dialect.accent},
+        data: {
+          'audio': base64Encode(bytes),
+          'dialect': _dialect.accent,
+          if (me != null) 'userId': me.id,
+        },
       );
       final text = (response.data?['text'] as String?)?.trim() ?? '';
       if (text.isEmpty) {
@@ -277,7 +301,20 @@ class CloudForumVoiceRecognizer implements ForumVoiceRecognizer {
   }
 }
 
-/// 普通话走系统识别（实时、离线），方言走云端识别
+/// 判断系统语音服务是否属于「不可用」类错误（不同机型文案略有差异）
+bool _isSystemUnavailable(String? message) {
+  if (message == null) return false;
+  if (message.startsWith('语音识别启动失败')) return true;
+  return const {
+    '语音识别已取消',
+    '识别服务忙，请稍后重试',
+    '语音识别服务异常',
+    '当前设备不支持语音输入',
+  }.contains(message);
+}
+
+/// 普通话优先走系统识别（实时、离线）；设备没有系统识别服务时，
+/// 普通话与各地方言都改走云端识别。
 class HybridForumVoiceRecognizer implements ForumVoiceRecognizer {
   HybridForumVoiceRecognizer({
     ForumVoiceRecognizer? system,
@@ -290,14 +327,57 @@ class HybridForumVoiceRecognizer implements ForumVoiceRecognizer {
   ForumVoiceRecognizer? _active;
 
   @override
+  Future<bool> isAvailable() async =>
+      await _system.isAvailable() || await _cloud.isAvailable();
+
+  @override
   Future<bool> start({
     required ValueChanged<String> onText,
     required ForumVoiceStatusHandler onStatus,
     ForumVoiceDialect dialect = ForumVoiceDialect.mandarin,
-  }) {
-    final active = dialect == ForumVoiceDialect.mandarin ? _system : _cloud;
-    _active = active;
-    return active.start(onText: onText, onStatus: onStatus, dialect: dialect);
+  }) async {
+    if (dialect != ForumVoiceDialect.mandarin || !await _system.isAvailable()) {
+      _active = _cloud;
+      return _cloud.start(onText: onText, onStatus: onStatus, dialect: dialect);
+    }
+
+    var gotText = false;
+    var fellBack = false;
+
+    Future<bool> startCloud() {
+      _active = _cloud;
+      return _cloud.start(onText: onText, onStatus: onStatus, dialect: dialect);
+    }
+
+    final started = await _system.start(
+      onText: (text) {
+        gotText = true;
+        onText(text);
+      },
+      onStatus: (status, message) {
+        // 部分机型（如 vivo）系统识别服务看似可用，实际一调用就报「语音识别已取消」
+        // 或「识别服务忙」，此时静默切换到云端识别，避免用户看到失败提示
+        if (!fellBack &&
+            !gotText &&
+            status == ForumVoiceStatus.error &&
+            _isSystemUnavailable(message)) {
+          fellBack = true;
+          _system.stop();
+          startCloud();
+          return;
+        }
+        onStatus(status, message);
+      },
+      dialect: dialect,
+    );
+
+    if (started) {
+      if (!fellBack) _active = _system;
+      return true;
+    }
+    if (fellBack) return true;
+    fellBack = true;
+    return startCloud();
   }
 
   @override

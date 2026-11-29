@@ -1,4 +1,4 @@
-/// 护花使者 APP - 系统测试套件（Widget测试）
+/// 云端田哨 APP - 系统测试套件（Widget测试）
 /// 测试所有页面渲染、交互、状态
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -60,7 +60,7 @@ void main() {
         // 验证Logo图片存在
         expect(find.byType(Image), findsOneWidget);
         // 验证文字
-        expect(find.text('护花使者团队'), findsOneWidget);
+        expect(find.text('云端田哨团队'), findsOneWidget);
         // 图片和文字居中
         expect(find.byType(Center), findsOneWidget);
       });
@@ -167,11 +167,11 @@ void main() {
     group('TC-SYS-06: 法律文书详情页', () {
       testWidgets('用户协议详情', (tester) async {
         await tester.pumpWidget(providerScope(
-          const LegalDetailPage(title: '用户协议', content: '护花使者用户协议\n\n欢迎使用。'),
+          const LegalDetailPage(title: '用户协议', content: '云端田哨用户协议\n\n欢迎使用。'),
         ));
         await tester.pumpAndSettle();
         expect(find.text('用户协议'), findsOneWidget);
-        expect(find.textContaining('护花使者用户协议'), findsOneWidget);
+        expect(find.textContaining('云端田哨用户协议'), findsOneWidget);
       });
 
       testWidgets('隐私政策详情', (tester) async {
@@ -258,12 +258,12 @@ void main() {
         await tester.pumpWidget(providerScope(const AboutPage()));
         await tester.pumpAndSettle();
         expect(find.text('关于'), findsOneWidget);
-        expect(find.text('护花使者'), findsOneWidget);
+        expect(find.text('云端田哨'), findsOneWidget);
         expect(find.text('v$appVersion'), findsAtLeastNWidgets(1));
         expect(find.text('版本信息'), findsOneWidget);
         expect(find.text('功能介绍'), findsOneWidget);
         expect(find.text('开源许可'), findsOneWidget);
-        expect(find.text('Copyright 2025 护花使者团队'), findsOneWidget);
+        expect(find.text('Copyright 2025 云端田哨团队'), findsOneWidget);
       });
     });
 
@@ -334,7 +334,7 @@ void main() {
         await tester.pumpWidget(providerScope(const AiChatPage()));
         await tester.pump();
         expect(find.text('AI助手'), findsAtLeastNWidgets(1));
-        expect(find.textContaining('我是护花使者的智能助手'), findsOneWidget);
+        expect(find.textContaining('我是云端田哨的智能助手'), findsOneWidget);
         // 快速提问
         expect(find.text('水稻叶片发黄怎么办？'), findsOneWidget);
         expect(find.text('小麦赤霉病用什么药？'), findsOneWidget);
@@ -400,7 +400,7 @@ void main() {
       testWidgets('天气栏、设备卡片、快捷操作', (tester) async {
         await tester.pumpWidget(providerScopeWithOverrides(const HomePage()));
         await tester.pumpAndSettle();
-        expect(find.text('护花使者'), findsOneWidget);
+        expect(find.text('云端田哨'), findsOneWidget);
         // 快捷操作
         expect(find.text('创建飞行任务'), findsOneWidget);
         expect(find.text('AI助手'), findsOneWidget);
@@ -525,7 +525,7 @@ void main() {
       });
 
       test('appName正确', () {
-        expect(appName, '护花使者');
+        expect(appName, '云端田哨');
       });
     });
 

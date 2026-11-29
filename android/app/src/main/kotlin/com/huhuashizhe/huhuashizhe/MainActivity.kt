@@ -261,7 +261,7 @@ class MainActivity : FlutterActivity() {
                 val values = android.content.ContentValues().apply {
                     put(android.provider.MediaStore.Images.Media.DISPLAY_NAME, name)
                     put(android.provider.MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
-                    put(android.provider.MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/护花使者")
+                    put(android.provider.MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/云端田哨")
                     put(android.provider.MediaStore.Images.Media.IS_PENDING, 1)
                 }
                 val resolver = contentResolver
@@ -276,7 +276,7 @@ class MainActivity : FlutterActivity() {
                 result.success(uri.toString())
             } else {
                 // Android 9及以下：直接写入公共Pictures目录
-                val picturesDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES + "/护花使者")
+                val picturesDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES + "/云端田哨")
                 if (!picturesDir.exists()) picturesDir.mkdirs()
                 val dest = File(picturesDir, name)
                 file.copyTo(dest, overwrite = true)
@@ -1152,6 +1152,8 @@ class MainActivity : FlutterActivity() {
 
         override fun onError(error: Int) {
             emitVoice("error", voiceErrorMessage(error))
+            // 出错后释放识别器，避免下次调用一直返回 ERROR_RECOGNIZER_BUSY
+            stopVoiceRecognition()
         }
 
         override fun onResults(results: Bundle?) {

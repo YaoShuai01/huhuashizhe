@@ -490,6 +490,7 @@ class ForumApiRepository extends InMemoryForumRepository {
     kind: switch (json['kind']) {
       'reply' => ForumMessageKind.reply,
       'favorite' => ForumMessageKind.favorite,
+      'violation' || 'moderation' => ForumMessageKind.moderation,
       _ => ForumMessageKind.like,
     },
     title: json['title'] as String? ?? '新的消息',

@@ -21,7 +21,7 @@ class HomePage extends ConsumerWidget {
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('护花使者'),
+        title: const Text('云端田哨'),
         actions: [
           IconButton(
             icon: const Icon(Icons.notifications_outlined),

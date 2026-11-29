@@ -48,10 +48,10 @@ void main() {
     expect(find.text('发帖'), findsOneWidget);
 
     // 下方直接展示农友留言区帖子，两列错开
-    expect(find.text('第一次用护花使者，求作业参数参考'), findsOneWidget);
+    expect(find.text('第一次用云端田哨，求作业参数参考'), findsOneWidget);
     expect(find.text('作业记录导出能不能加个 Excel？'), findsOneWidget);
     expect(
-      tester.getTopLeft(find.text('第一次用护花使者，求作业参数参考')).dx,
+      tester.getTopLeft(find.text('第一次用云端田哨，求作业参数参考')).dx,
       lessThan(tester.getTopLeft(find.text('作业记录导出能不能加个 Excel？')).dx),
     );
     expect(find.text('3 米高度和 2.5 米高度，水稻田哪个更合适？'), findsNothing);
@@ -60,7 +60,7 @@ void main() {
     await tester.tap(find.byKey(const Key('forum-section-飞防作业交流')));
     await tester.pumpAndSettle();
     expect(find.text('3 米高度和 2.5 米高度，水稻田哪个更合适？'), findsOneWidget);
-    expect(find.text('第一次用护花使者，求作业参数参考'), findsNothing);
+    expect(find.text('第一次用云端田哨，求作业参数参考'), findsNothing);
 
     // 小分区较多时横向滚动查看
     await tester.drag(
@@ -269,6 +269,34 @@ void main() {
     expect(repository.commentsOf(post.id).length, 1);
     expect(repository.commentsOf(post.id).first.content, '收到，谢谢');
     expect(repository.messages.first.unread, isFalse);
+  });
+
+  testWidgets('违规提醒展示内容被删除的原因', (tester) async {
+    final repository = InMemoryForumRepository(
+      messages: [
+        ForumMessage(
+          id: 'm2',
+          kind: ForumMessageKind.moderation,
+          title: '帖子已被删除',
+          body: '你的帖子《血腥视频》因违反社区规范已被管理员删除。',
+          createdAt: DateTime.now(),
+          unread: true,
+        ),
+      ],
+    );
+
+    await tester.pumpWidget(
+      wrap(
+        ForumScope(repository: repository, child: const ForumMessagesPage()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('违规提醒'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('帖子已被删除'), findsOneWidget);
+    expect(find.textContaining('违反社区规范'), findsOneWidget);
   });
 
   testWidgets('语音评论展示播放气泡与自动转写文字', (tester) async {
@@ -1247,6 +1275,9 @@ class _FakeVoiceRecognizer implements ForumVoiceRecognizer {
   ForumVoiceDialect? lastDialect;
   ValueChanged<String>? _onText;
   ForumVoiceStatusHandler? _onStatus;
+
+  @override
+  Future<bool> isAvailable() async => true;
 
   @override
   Future<bool> start({

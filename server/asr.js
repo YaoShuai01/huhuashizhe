@@ -206,6 +206,10 @@ async function recognizePcm(pcm, accent, creds) {
 export function registerAsrRoutes(app) {
   app.post('/api/asr', async (req, res) => {
     const body = req.body ?? {};
+    // 讯飞按次计费，必须登录后才能调用，避免被脚本白嫖额度
+    if (!(Number(body.userId) > 0)) {
+      return res.status(401).json({ error: '请先登录后再使用语音识别' });
+    }
     const audio = typeof body.audio === 'string' ? body.audio : '';
     const dialect =
       typeof body.dialect === 'string' && body.dialect
@@ -241,7 +245,7 @@ export function registerAsrRoutes(app) {
     if (!creds.appId || !creds.apiKey || !creds.apiSecret) {
       return res
         .status(503)
-        .json({ error: '方言识别服务未配置，请联系管理员' });
+        .json({ error: '语音识别服务未配置，请联系管理员' });
     }
 
     try {
@@ -251,8 +255,8 @@ export function registerAsrRoutes(app) {
       }
       res.json({ text });
     } catch (error) {
-      console.error('讯飞方言识别失败:', error.message);
-      res.status(502).json({ error: '方言识别失败，请稍后重试' });
+      console.error('讯飞语音识别失败:', error.message);
+      res.status(502).json({ error: '语音识别失败，请稍后重试' });
     }
   });
 }

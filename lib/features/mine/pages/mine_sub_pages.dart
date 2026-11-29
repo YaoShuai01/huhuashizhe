@@ -854,7 +854,7 @@ class AboutPage extends ConsumerWidget {
                   ),
                   const SizedBox(height: 16),
                   const Text(
-                    '护花使者',
+                    '云端田哨',
                     style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold),
                   ),
                   const SizedBox(height: 4),
@@ -906,7 +906,7 @@ class AboutPage extends ConsumerWidget {
             ),
             const SizedBox(height: 8),
             const Text(
-              'Copyright 2025 护花使者团队',
+              'Copyright 2025 云端田哨团队',
               style: TextStyle(color: AppColors.textHint, fontSize: 12),
             ),
             const SizedBox(height: 40),
@@ -991,10 +991,10 @@ class LegalPage extends StatelessWidget {
                   extra: {
                     'title': '用户协议',
                     'content':
-                        '护花使者用户协议\n\n'
-                        '欢迎使用护花使者智能植保无人机操控平台。\n\n'
+                        '云端田哨用户协议\n\n'
+                        '欢迎使用云端田哨智能植保无人机操控平台。\n\n'
                         '一、服务说明\n'
-                        '护花使者是一款专业的植保无人机操控APP，提供飞行任务规划、预设管理、病虫害防治知识库、AI智能建议等功能。\n\n'
+                        '云端田哨是一款专业的植保无人机操控APP，提供飞行任务规划、预设管理、病虫害防治知识库、AI智能建议等功能。\n\n'
                         '二、用户责任\n'
                         '1. 用户应确保无人机操作符合当地法律法规\n'
                         '2. 飞行作业前应取得必要的许可和资质\n'
@@ -1005,7 +1005,7 @@ class LegalPage extends StatelessWidget {
                         '2. 天气数据来源于中国气象局，可能存在延迟\n'
                         '3. 因操作不当造成的损失，本软件不承担责任\n\n'
                         '四、知识产权\n'
-                        '护花使者及其相关知识产权归开发团队所有。\n\n'
+                        '云端田哨及其相关知识产权归开发团队所有。\n\n'
                         '五、协议变更\n'
                         '我们保留随时修改本协议的权利，修改后的协议将在APP内公布。',
                   },
@@ -1021,7 +1021,7 @@ class LegalPage extends StatelessWidget {
                   extra: {
                     'title': '隐私政策',
                     'content':
-                        '护花使者隐私政策\n\n'
+                        '云端田哨隐私政策\n\n'
                         '我们非常重视您的隐私保护。\n\n'
                         '一、信息收集\n'
                         '1. 位置信息：用于获取当地天气和地图定位\n'
@@ -1051,7 +1051,7 @@ class LegalPage extends StatelessWidget {
                   extra: {
                     'title': '免责声明',
                     'content':
-                        '护花使者免责声明\n\n'
+                        '云端田哨免责声明\n\n'
                         '一、AI助手\n'
                         'AI植保助手提供的病虫害诊断、用药推荐等建议仅供参考，不构成专业的农业技术指导。实际用药请以当地农业技术推广部门的指导为准，严格遵守农药使用规范。\n\n'
                         '二、天气数据\n'
@@ -1646,7 +1646,7 @@ class VersionInfoPage extends ConsumerWidget {
         'content': [
           '启用全新品牌Logo：应用内（闪屏页、我的页、关于页）统一更换为新Logo',
           '全平台应用启动图标统一更换（Android/iOS/Web/Windows/macOS）',
-          '闪屏页文字更换为「护花使者团队」',
+          '闪屏页文字更换为「云端田哨团队」',
         ],
       },
       {

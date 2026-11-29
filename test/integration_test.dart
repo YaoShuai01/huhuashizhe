@@ -1,4 +1,4 @@
-/// 护花使者 APP - 集成测试套件
+/// 云端田哨 APP - 集成测试套件
 /// 测试 Provider + Service 交互、数据持久化、API调用
 import 'package:flutter_test/flutter_test.dart';
 import 'dart:convert';

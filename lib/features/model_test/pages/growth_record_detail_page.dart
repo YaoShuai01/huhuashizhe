@@ -131,7 +131,7 @@ class _GrowthRecordDetailPageState extends State<GrowthRecordDetailPage> {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content: Text(ok ? '已保存到系统相册（Pictures/护花使者）' : '保存失败，请重试'),
+        content: Text(ok ? '已保存到系统相册（Pictures/云端田哨）' : '保存失败，请重试'),
         duration: const Duration(seconds: 2),
       ),
     );
