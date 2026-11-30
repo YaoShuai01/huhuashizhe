@@ -17,6 +17,7 @@
 
 #include "Control/Controller.hpp"
 #include "Utils/Math.hpp"
+#include "../../../../VideoBridge.h"
 
 namespace Espfc::Device::Input {
 
@@ -692,6 +693,12 @@ void InputUdp::parse(const char* buf, size_t len)
         _motorTest = std::clamp(v, 0, 4);
         _motorTestUntil = millis() + 3000;
         if (_motorTest > 0) _disarmLatch = true;
+      }
+      else if (strcmp(key, "VQ") == 0)
+      {
+        // 画质档位：10=质量 20=均衡 30=快速。飞控只存值，
+        // P4 每 500ms 主动问 "?VQ" 才回给它（P4 是 USB 主机，不能被动收）。
+        videoSetFps(v);
       }
       else if (strcmp(key, "LAND") == 0 && v != 0)
       {

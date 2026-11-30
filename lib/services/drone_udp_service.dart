@@ -87,6 +87,13 @@ class DroneUdpService {
     }
   }
 
+  /// 画质档位 fps（10/20/30），由 VisionStreamService 注入
+  int _videoFps = 30;
+  void setVideoFps(int fps) {
+    _videoFps = fps;
+    _dirty = true;   // 立刻带出去一次
+  }
+
   /// 构建并发送UDP指令
   void _sendCommand() {
     if (_socket == null) return;
@@ -96,7 +103,8 @@ class DroneUdpService {
         'ROL:$_roll;'
         'THR:$_throttle;'
         'YAW:$_yaw;'
-        'SPR:$_spray\n';
+        'SPR:$_spray;'
+        'VQ:$_videoFps\n';
 
     final data = utf8.encode(cmd);
     try {

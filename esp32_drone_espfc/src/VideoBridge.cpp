@@ -21,7 +21,9 @@
 
 #define VB_UDP_PORT  8889
 #define VB_SEG_MAX   1400
-#define VB_TXQ_LEN   40   // 40*1412≈56KB，刚好能吃下 IDR 突发
+// GOP=1 时每帧都是 IDR（1280x960 约 12-40KB = 9-29 段），
+// 队列必须能吃下 2 帧突发，否则 IDR 被截断 → 整帧作废
+#define VB_TXQ_LEN   64
 #define VB_PEER_TTL  3000   // 手机 3 秒没发订阅就停发视频
 
 // 18 字节分片头：'H''V' 0x03 | seq(4) | idx(2) | cnt(2) | nal_len(4) | seg_len(2) | 0
@@ -43,6 +45,32 @@ typedef struct {
 static QueueHandle_t s_txq = nullptr;
 static IPAddress s_peer;
 static volatile uint32_t s_peerMs = 0;
+
+/* ── VQ 画质档位（手机 → 飞控 → P4）──
+ * 手机在 8888 遥控包里带 VQ:10/20/30；
+ * P4 是 USB 主机，每 500ms 通过 CDC 日志通道发 "?VQ" 主动询问，
+ * 这里回 "VQ:<fps>"。 */
+static volatile int s_vq_fps = 30;   /* 默认快速档，与 P4 固件默认一致 */
+
+void videoSetFps(int fps)
+{
+    if (fps == 10 || fps == 20 || fps == 30) {
+        s_vq_fps = fps;
+        printf("[VB] VQ set %d fps\n", fps);
+        fflush(stdout);
+    }
+}
+
+/* 控制帧（HV type=0x03）：P4 发的 "?VQ" 走独立帧类型，
+ * 不和视频字节流混在一起，避免逐字节扫描整帧视频数据。 */
+static void handle_ctrl_frame(const uint8_t *payload, uint32_t len)
+{
+    if (len >= 3 && payload[0] == '?' && payload[1] == 'V' && payload[2] == 'Q') {
+        char out[16];
+        const int n = snprintf(out, sizeof(out), "VQ:%d\n", s_vq_fps);
+        usb_serial_jtag_write_bytes(out, n, pdMS_TO_TICKS(20));
+    }
+}
 
 static uint8_t  s_hdr[8];
 static int      s_hdr_n = 0;
@@ -287,7 +315,8 @@ static void feed_byte(uint8_t b)
         }
         s_hdr[s_hdr_n++] = b;
         if (s_hdr_n == 8) {
-            if (s_hdr[2] != 0x02) {
+            /* 0x02 = H.264 视频帧；0x03 = 控制命令（?VQ） */
+            if (s_hdr[2] != 0x02 && s_hdr[2] != 0x03) {
                 s_hdr_n = 0;
                 return;
             }
@@ -301,6 +330,20 @@ static void feed_byte(uint8_t b)
             s_seg_idx = 0;
             s_seg_cnt = (uint16_t)((s_nal_len + VB_SEG_MAX - 1) / VB_SEG_MAX);
             s_seg_n = 0;
+        }
+        return;
+    }
+
+    if (s_hdr[2] == 0x03) {
+        /* 控制帧：不需要分段转发，攒完就地处理 */
+        if (s_seg_n < VB_SEG_MAX) {
+            s_seg[s_seg_n++] = b;
+        }
+        s_nal_pos++;
+        if (s_nal_pos == s_nal_len) {
+            handle_ctrl_frame(s_seg, (uint32_t)s_seg_n);
+            s_seg_n = 0;
+            s_hdr_n = 0;
         }
         return;
     }

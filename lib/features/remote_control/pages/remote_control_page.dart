@@ -38,7 +38,8 @@ class RemoteControlPage extends ConsumerStatefulWidget {
   ConsumerState<RemoteControlPage> createState() => _RemoteControlPageState();
 }
 
-class _RemoteControlPageState extends ConsumerState<RemoteControlPage> {
+class _RemoteControlPageState extends ConsumerState<RemoteControlPage>
+    with WidgetsBindingObserver {
   final DroneUdpService _udp = DroneUdpService();
   final VisionStreamService _vision = VisionStreamService();
   static const _galleryChannel = MethodChannel('com.huhuashizhe/gallery');
@@ -53,6 +54,8 @@ class _RemoteControlPageState extends ConsumerState<RemoteControlPage> {
 
   // P4 H.264 图传：P4 → 飞控 SPI → 飞控 WiFi(UDP 8889) → 本机中转 HTTP → FVP 解码
   bool _useH264 = true;
+  /// 进过后台/熄屏：切回时必须重建 FVP，否则 HTTP 缓冲里的旧帧会累积成延迟
+  bool _needH264Rebuild = false;
   VideoPlayerController? _h264;
   H264UdpRelay? _relay;
   bool _h264Loading = false;
@@ -95,6 +98,7 @@ class _RemoteControlPageState extends ConsumerState<RemoteControlPage> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     SystemChrome.setPreferredOrientations([
       DeviceOrientation.landscapeLeft,
       DeviceOrientation.landscapeRight,
@@ -109,6 +113,8 @@ class _RemoteControlPageState extends ConsumerState<RemoteControlPage> {
     _vision.frameNotifier.addListener(_onVisionFrame);
     _initRecognition();
     _initH264();
+    // 把当前画质档位同步进遥控 UDP 包（VQ:<fps>）
+    _vision.bindProfileSink(_udp.setVideoFps);
     // 未出画面时每秒刷新一次接收统计，便于现场判断卡在哪一环
     _h264UiTimer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (!mounted) return;
@@ -120,6 +126,7 @@ class _RemoteControlPageState extends ConsumerState<RemoteControlPage> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     SystemChrome.setPreferredOrientations(DeviceOrientation.values);
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     _gnssSub?.cancel();
@@ -132,6 +139,48 @@ class _RemoteControlPageState extends ConsumerState<RemoteControlPage> {
     _h264UiTimer?.cancel();
     _relay?.dispose();
     super.dispose();
+  }
+
+  /// app 切回前台：清空积压，避免延迟突然变长。
+  ///
+  /// 切到后台时 Dart isolate 被降频，但内核 UDP 缓冲继续收包；
+  /// 切回时若不清理，几秒钟的旧帧会一次性涌入，画面延迟骤增。
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    super.didChangeAppLifecycleState(state);
+    debugPrint('[RemoteControl] lifecycle=$state');
+    switch (state) {
+      case AppLifecycleState.paused:
+      case AppLifecycleState.hidden:
+        // 熄屏或切到后台：Dart 降频，但 HTTP 响应流里的数据还在 TCP 缓冲里排队
+        _needH264Rebuild = true;
+        break;
+      case AppLifecycleState.resumed:
+        if (_needH264Rebuild) {
+          _needH264Rebuild = false;
+          // 顺序很重要：先清 relay 的 UDP 积压，再重建 controller 重新连 HTTP。
+          // 只 reset 不清 HTTP 没用 —— res.add() 一旦写进 TCP 缓冲就撤不回来了。
+          _relay?.reset();
+          _rebuildH264();
+        }
+        break;
+      default:
+        break;
+    }
+  }
+
+  /// 重建 FVP 控制器：断开旧 HTTP 流（丢弃其 TCP 缓冲里的旧帧），重新连一次。
+  /// relay 不重建，UDP socket 和 IP 发现都保留，所以只需约 0.5 秒恢复。
+  Future<void> _rebuildH264() async {
+    if (!_useH264) return;
+    final old = _h264;
+    if (old == null) {
+      _initH264();
+      return;
+    }
+    setState(() => _h264 = null);
+    await old.dispose();
+    _initH264();
   }
 
   /// 连接 H.264 图传：先起 UDP 中转（收飞控视频并本地转成 HTTP 流），FVP 负责解码
@@ -181,6 +230,8 @@ class _RemoteControlPageState extends ConsumerState<RemoteControlPage> {
     _relay = null;
     relay?.dispose();
     _initH264();
+    // 把当前画质档位同步进遥控 UDP 包（VQ:<fps>）
+    _vision.bindProfileSink(_udp.setVideoFps);
   }
 
   void _setVideoMode(bool h264) {
@@ -188,6 +239,8 @@ class _RemoteControlPageState extends ConsumerState<RemoteControlPage> {
     setState(() => _useH264 = h264);
     if (h264) {
       _initH264();
+    // 把当前画质档位同步进遥控 UDP 包（VQ:<fps>）
+    _vision.bindProfileSink(_udp.setVideoFps);
     } else {
       _h264?.pause();
     }
@@ -1569,9 +1622,10 @@ class _RemoteControlPageState extends ConsumerState<RemoteControlPage> {
                   () => _setVideoMode(!_useH264),
                 ),
                 const SizedBox(width: 4),
+                // 画质档位：H.264 与 JPEG 两条链路都支持（只改 fps，码率恒锁）
+                _buildProfileButton(),
+                const SizedBox(width: 4),
                 if (!_useH264) ...[
-                  _buildProfileButton(),
-                  const SizedBox(width: 4),
                   ValueListenableBuilder<bool>(
                     valueListenable: _vision.streamingNotifier,
                     builder: (context, streaming, _) {
@@ -1701,11 +1755,6 @@ class _RemoteControlPageState extends ConsumerState<RemoteControlPage> {
     );
   }
 
-  String _resLabel(int idx) {
-    const names = ['VGA', 'SVGA', 'XGA', 'HD', 'SXGA', 'UXGA', 'QXGA', 'QSXGA'];
-    return (idx >= 0 && idx < names.length) ? names[idx] : '?';
-  }
-
   /// 画质档位选择（清晰度与帧率此消彼长，受WiFi带宽限制）
   void _showProfilePicker() {
     showModalBottomSheet<void>(
@@ -1727,7 +1776,7 @@ class _RemoteControlPageState extends ConsumerState<RemoteControlPage> {
                 const Padding(
                   padding: EdgeInsets.symmetric(horizontal: 16, vertical: 12),
                   child: Text(
-                    '画面画质（分辨率越高越清晰，帧率相应降低）',
+                    '画面画质（分辨率固定 1280x960，码率恒锁 1.8Mbps，只调帧率）',
                     style: TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.w600),
                     textAlign: TextAlign.center,
                   ),
@@ -1748,7 +1797,7 @@ class _RemoteControlPageState extends ConsumerState<RemoteControlPage> {
                           size: 20,
                         ),
                         title: Text(
-                          '${p.$1}   ${_resLabel(p.$2)} · ${p.$3}fps',
+                          '${p.$1}   ${p.$2}fps',
                           style: TextStyle(
                             color: selected ? AppColors.primary : Colors.white,
                             fontSize: 13,
@@ -1757,6 +1806,7 @@ class _RemoteControlPageState extends ConsumerState<RemoteControlPage> {
                         ),
                         onTap: () {
                           _vision.setProfile(i);
+                          _udp.setVideoFps(_vision.profileFps);
                           setState(() {});
                           Navigator.pop(ctx);
                         },

@@ -27,14 +27,19 @@ class VisionStreamService {
     '192.168.4.6', '192.168.4.7', '192.168.4.8', '192.168.4.9',
   ];
 
-  /// 推流画质档位（对应固件 VSTART res fps q）
-  /// res: k_cam_res 索引（2=XGA 1024x768, 3=HD 1280x720, 5=UXGA 1600x1200）
-  /// q: JPEG质量，数字越小越清晰（码率随之升高）
-  /// 三档码率都控制在WiFi UDP可承载范围（约1MB/s），取舍在清晰度与帧率
-  static const List<(String, int, int, int)> profiles = [
-    ('流畅', 2, 25, 15),   // XGA 25fps：帧率优先，操控跟手
-    ('均衡', 3, 15, 10),   // HD 720p 15fps：画质与流畅兼顾
-    ('高清', 5, 8, 9),     // UXGA 1600x1200 8fps：细节优先，用于病虫害识别
+  /// 推流画质档位：分辨率固定 1280x960，码率恒锁 1.8Mbps VBR，只改 fps。
+  ///
+  /// 三档取舍（GOP=1 每帧独立 IDR，丢帧不花屏）：
+  ///   质量 10fps：每帧预算 22.5KB，画面最细腻
+  ///   均衡 20fps：每帧预算 11.3KB，画质与跟手兼顾
+  ///   快速 30fps：每帧预算 7.5KB，操控最跟手（默认）
+  ///
+  /// 下发方式：遥控 UDP 8888 包里带 `VQ:<fps>`。
+  /// 飞控只存值，P4 每 500ms 主动问 "?VQ" 才回给它（P4 是 USB 主机）。
+  static const List<(String, int)> profiles = [
+    ('质量', 10),
+    ('均衡', 20),
+    ('快速', 30),
   ];
 
   /// 当前档位（默认均衡）
@@ -42,20 +47,27 @@ class VisionStreamService {
   int get profileIndex => _profileIdx;
   String get profileLabel => profiles[_profileIdx].$1;
 
-  String get _startCmd {
-    final p = profiles[_profileIdx];
-    return 'VSTART ${p.$2} ${p.$3} ${p.$4}';
-  }
+  /// 当前档位目标帧率
+  int get profileFps => profiles[_profileIdx].$2;
 
-  /// 切换画质档位并立即下发（会重配传感器，约0.5秒黑屏后恢复）
+  /// 旧 JPEG 视觉板用的 VSTART 参数（该链路是另一块板，与 P4 H.264 无关）。
+  /// P4 H.264 链路不用 VSTART，画质档位走遥控 UDP 的 `VQ:<fps>`。
+  String get _startCmd => 'VSTART 3 $profileFps 12';
+
+  /// 切换画质档位。只改 fps，分辨率与码率不变。
+  /// 值由遥控 UDP 服务随每次遥控包带出去（`VQ:<fps>`）。
   void setProfile(int index) {
     if (index < 0 || index >= profiles.length) return;
     _profileIdx = index;
-    if (!_discovering && _boardIp != null) {
-      _lastVstartAt = DateTime.now();
-      _sendTo(_boardIp!, _startCmd);
-      statusNotifier.value = '切换画质：${profiles[index].$1}';
-    }
+    _onProfileChanged?.call(profiles[index].$2);
+    statusNotifier.value = '切换画质：${profiles[index].$1}（${profiles[index].$2}fps）';
+  }
+
+  /// 由遥控服务注册：拿到 fps 后塞进 UDP 遥控包
+  void Function(int fps)? _onProfileChanged;
+  void bindProfileSink(void Function(int fps) sink) {
+    _onProfileChanged = sink;
+    sink(profiles[_profileIdx].$2);
   }
 
   // 画面翻转状态（下发到摄像头传感器，图传与拍照同步生效）
