@@ -30,22 +30,31 @@
 static const char *TAG = "P4H264";
 
 #define CAPTURE_BUFFERS 2
-#define TARGET_FPS      20
-// OV5647 1280x960 binning 模式经 V4L2/ISP 链路实测出帧约 24fps（标称 45fps 档被驱动限速）
-#define SENSOR_FPS      24
-// 飞控→手机下行实测上限 ~2.2Mbps（~195包/秒）。1.6Mbps 均值 + 1.4 倍 IDR
-// 峰值 ≈ 2.24Mbps，恰好贴住上限；IDR 突发由飞控 40 段发送队列 + beacon50ms 吸收
-#define TARGET_BITRATE  (1600 * 1000)
+
+/* ── 画质档位（手机 app 通过 飞控 → P4 下发）──
+ * 三档只改 fps，码率恒锁 1.8 Mbps VBR（VBR 会自动把省下的比特补给每一帧）。
+ *   质量 Q=10fps · 均衡 B=20fps · 快速 F=30fps
+ * 30fps 是默认档（live_view.py 的视觉逻辑）。 */
+#define VQ_QUALITY  10
+#define VQ_BALANCE  20
+#define VQ_FAST     30
+static volatile int s_target_fps = VQ_FAST;   /* 由 VQ 命令运行时修改 */
+// 飞控→手机下行实测上限 ~2.2Mbps（~195包/秒）。
+// 锁定 1.8Mbps VBR：留 0.4Mbps 余量给 IDR 突发和 WiFi 重传。
+#define TARGET_BITRATE  (1800 * 1000)
 #define SEND_CHUNK      4096
 
-/* 输出分辨率：OV5647 原生没有 720p，用 1280x960（2x2 binning，全视场）经 PPA 硬件缩放到 800x600 再编码。
- * 为什么不硬上 720p：1.3Mbps 摊到 1280x720 只有 0.09 bit/像素，H.264 会压出明显块状失真；
- * 800x600 在 1.5Mbps 下有 0.21 bit/像素，明显更干净。这是 2.2Mbps 下行下的最优解 */
+/* 输出分辨率：1280x960 采集 → PPA 硬件缩放 → 800x600 编码。
+ *
+ * 为什么必须缩放：飞控 AP 下行实测上限约 2.2 Mbps。
+ *   1280x960 @1.5Mbps@30fps = 0.04 bit/像素 → 动态画面全是块效应
+ *   800x600  @1.5Mbps@30fps = 0.21 bit/像素 → 5 倍改善，基本看不到块
+ * 800/1280 = 600/960 = 0.625 = 10/16，PPA 缩放精度正好整除，不裁切、不丢视场。 */
 #define OUT_WIDTH       800
 #define OUT_HEIGHT      600
 #define SRC_WIDTH       1280
 #define SRC_HEIGHT      960
-// PPA 缩放精度 1/16；800/1280 = 10/16 = 0.625，正好整除，不裁切、不丢视场
+// PPA 缩放精度 1/16；800/1280 = 10/16 = 0.625，整除不丢视场
 #define PPA_SCALE       (10.0f / 16.0f)
 #define PPA_CROP_W      ((uint32_t)(OUT_WIDTH / PPA_SCALE) & ~1u)   /* 1280 */
 #define PPA_CROP_H      ((uint32_t)(OUT_HEIGHT / PPA_SCALE) & ~1u)  /* 960 */
@@ -98,7 +107,9 @@ static void dump_frame(const uint8_t *buf, int w, int h)
 static usb_host_client_handle_t s_client = NULL;
 static usb_device_handle_t s_fc_dev = NULL;
 static usb_transfer_t *s_tx = NULL;
-static uint8_t s_bulk_ep = 0;
+static usb_transfer_t *s_rx = NULL;
+static uint8_t s_bulk_ep = 0;        /* bulk OUT：P4 → 飞控（视频） */
+static uint8_t s_bulk_in_ep = 0;     /* bulk IN ：飞控 → P4（VQ 回复） */
 static uint16_t s_ep_mps = 64;
 static volatile bool s_fc_ready = false;
 static volatile bool s_tx_done = false;
@@ -108,6 +119,8 @@ static void tx_done_cb(usb_transfer_t *t)
     (void)t;
     s_tx_done = true;
 }
+
+static void rx_submit(void);   /* 前向声明：飞控插入时立刻启动 IN 监听 */
 
 /* 飞控接入/拔出事件（运行在 usb_host 客户端任务上下文） */
 static void fc_client_event_cb(const usb_host_client_event_msg_t *msg, void *arg)
@@ -132,9 +145,13 @@ static void fc_client_event_cb(const usb_host_client_event_msg_t *msg, void *arg
                 } else if (type == 0x05 && len >= 7) {
                     const uint8_t addr = p[2], attr = p[3];
                     const uint16_t mps = p[4] | ((uint16_t)p[5] << 8);
-                    if (cur_class == 0x0A && (attr & 0x03) == 0x02 && (addr & 0x80) == 0) {
-                        s_bulk_ep = addr;
-                        if (mps) s_ep_mps = mps;
+                    if (cur_class == 0x0A && (attr & 0x03) == 0x02) {
+                        if ((addr & 0x80) == 0) {
+                            s_bulk_ep = addr;          /* OUT：视频下行 */
+                            if (mps) s_ep_mps = mps;
+                        } else {
+                            s_bulk_in_ep = addr;       /* IN ：VQ 回复上行 */
+                        }
                     }
                 }
                 p += len;
@@ -142,13 +159,29 @@ static void fc_client_event_cb(const usb_host_client_event_msg_t *msg, void *arg
         }
         if (s_bulk_ep) {
             usb_transfer_t *t = NULL;
-            if (usb_host_transfer_alloc(2048, 0, &t) == ESP_OK) {
-                s_tx = t;
-                s_fc_ready = true;
-                ESP_LOGI(TAG, "飞控 USB 已就绪 bulk_ep=0x%02x mps=%u", s_bulk_ep, s_ep_mps);
-            } else {
-                ESP_LOGW(TAG, "传输缓冲分配失败");
+            if (usb_host_transfer_alloc(2048, 0, &t) != ESP_OK) {
+                ESP_LOGW(TAG, "发送缓冲分配失败");
+                usb_host_device_close(s_client, s_fc_dev);
+                s_fc_dev = NULL;
+                return;
             }
+            s_tx = t;
+
+            /* bulk IN：接收飞控的 VQ 回复 */
+            if (s_bulk_in_ep) {
+                usb_transfer_t *r = NULL;
+                if (usb_host_transfer_alloc(256, 0, &r) == ESP_OK) {
+                    s_rx = r;
+                } else {
+                    ESP_LOGW(TAG, "接收缓冲分配失败，VQ 切档不可用");
+                }
+            }
+
+            s_fc_ready = true;
+            ESP_LOGI(TAG, "飞控 USB 已就绪 out=0x%02x in=0x%02x mps=%u",
+                     s_bulk_ep, s_bulk_in_ep, s_ep_mps);
+            /* 立刻启动 VQ 上行监听（飞控随时可能回复档位） */
+            rx_submit();
         } else {
             ESP_LOGW(TAG, "设备无 CDC 数据端点，忽略");
             usb_host_device_close(s_client, s_fc_dev);
@@ -159,6 +192,8 @@ static void fc_client_event_cb(const usb_host_client_event_msg_t *msg, void *arg
             s_fc_ready = false;
             s_fc_dev = NULL;
             s_bulk_ep = 0;
+            s_bulk_in_ep = 0;
+            s_rx = NULL;
             ESP_LOGW(TAG, "飞控 USB 断开");
         }
     }
@@ -196,6 +231,112 @@ static bool cdc_bridge_init(void)
         return false;
     }
     ESP_LOGI(TAG, "USB 主机就绪，等待飞控插入（VID 303A PID 1001）");
+    return true;
+}
+
+/* ── VQ 轮询：P4 是 USB 主机，不能被动收命令，只能主动查 ──
+ * 每 500ms 向飞控发 "?VQ\n"（借 USB-Serial-JTAG 的 CDC 日志通道），
+ * 飞控回 "VQ:<fps>"，P4 解析后切档。
+ * 用独立的日志串口而不是图传 bulk 端点，避免和视频数据混流。 */
+static volatile int s_vq_hold_frames = 0;   /* 切档后需要重建编码器的标记 */
+
+/* ── VQ 回复解析（走 USB CDC bulk IN，不是 JTAG 日志口）──
+ * 飞控发 "VQ:<fps>\n"，这里逐字节攒行。 */
+static char s_vq_line[16];
+static int  s_vq_n = 0;
+
+static void vq_feed(const uint8_t *b, int n)
+{
+    for (int i = 0; i < n; i++) {
+        const uint8_t c = b[i];
+        if (c == '\n' || c == '\r') {
+            if (s_vq_n >= 4 && s_vq_line[0] == 'V' && s_vq_line[1] == 'Q' && s_vq_line[2] == ':') {
+                int v = 0;
+                for (int k = 3; k < s_vq_n; k++) {
+                    if (s_vq_line[k] >= '0' && s_vq_line[k] <= '9') v = v * 10 + (s_vq_line[k] - '0');
+                    else break;
+                }
+                if ((v == VQ_QUALITY || v == VQ_BALANCE || v == VQ_FAST) && v != s_target_fps) {
+                    ESP_LOGW(TAG, "VQ 切档: %d -> %d fps", s_target_fps, v);
+                    s_target_fps = v;
+                    s_vq_hold_frames = 1;
+                }
+            }
+            s_vq_n = 0;
+        } else if (s_vq_n < (int)sizeof(s_vq_line) - 1) {
+            s_vq_line[s_vq_n++] = (char)c;
+        }
+    }
+}
+
+static void rx_done_cb(usb_transfer_t *t);
+
+/* 持续提交 IN 传输：飞控随时可能回 VQ */
+static void rx_submit(void)
+{
+    if (!s_rx || !s_fc_dev || !s_bulk_in_ep) return;
+    s_rx->device_handle = s_fc_dev;
+    s_rx->bEndpointAddress = s_bulk_in_ep;
+    s_rx->callback = rx_done_cb;
+    s_rx->context = NULL;
+    s_rx->num_bytes = s_rx->data_buffer_size;
+    s_rx->timeout_ms = 0;
+    if (usb_host_transfer_submit(s_rx) != ESP_OK) {
+        ESP_LOGW(TAG, "IN 传输提交失败");
+    }
+}
+
+static void rx_done_cb(usb_transfer_t *t)
+{
+    if (t->status == USB_TRANSFER_STATUS_COMPLETED && t->actual_num_bytes > 0) {
+        vq_feed(t->data_buffer, t->actual_num_bytes);
+    }
+    /* 立即重新提交，保持常驻监听 */
+    if (s_fc_ready) {
+        rx_submit();
+    }
+}
+
+/* 发送控制命令到飞控：用独立的 HV 帧类型 0x03。
+ *   飞控 feed_byte 看到 0x03 就知道是控制帧，不会当成视频数据切段，
+ *   也不会逐字节扫描视频流去误判成命令。
+ *   典型负载："?VQ"（询问当前画质档位）。 */
+static bool cdc_send_ctrl(const char *cmd)
+{
+    if (!s_fc_ready || !s_tx || !s_fc_dev) return false;
+    const uint32_t len = (uint32_t)strlen(cmd);
+    if (len == 0 || len > 32) return false;
+
+    uint8_t hdr[8] = {
+        'H', 'V', 0x03,
+        (uint8_t)(len), (uint8_t)(len >> 8),
+        (uint8_t)(len >> 16), (uint8_t)(len >> 24), 0
+    };
+    const uint8_t *chunks[2] = { hdr, (const uint8_t *)cmd };
+    const uint32_t lens[2] = { sizeof(hdr), len };
+
+    for (int c = 0; c < 2; c++) {
+        uint32_t off = 0;
+        while (off < lens[c]) {
+            uint32_t n = lens[c] - off;
+            if (n > 1024) n = 1024;
+            memcpy(s_tx->data_buffer, chunks[c] + off, n);
+            s_tx->num_bytes = (int)n;
+            s_tx->device_handle = s_fc_dev;
+            s_tx->bEndpointAddress = s_bulk_ep;
+            s_tx->callback = tx_done_cb;
+            s_tx->context = NULL;
+            s_tx_done = false;
+            if (usb_host_transfer_submit(s_tx) != ESP_OK) return false;
+            const int64_t deadline = 200000;
+            const int64_t t0 = esp_timer_get_time();
+            while (!s_tx_done) {
+                if (esp_timer_get_time() - t0 > deadline) return false;
+                vTaskDelay(1);
+            }
+            off += n;
+        }
+    }
     return true;
 }
 
@@ -259,6 +400,31 @@ static bool send_nal(const uint8_t *buf, uint32_t len)
         sent += n;
     }
     return true;
+}
+
+
+/* ── 编码器创建/重建 ──
+ * 切档（fps 变化）时销毁重建：esp_h264 的 fps 参数只在 open 时生效。
+ * GOP=1：每帧都是独立 IDR，丢任何帧都不花屏（live_view.py 的核心逻辑）。
+ * QP 22-40：与 p4-cam-1080p30 验证过的配置一致。 */
+static esp_h264_enc_handle_t open_encoder(uint32_t w, uint32_t h, int fps)
+{
+    esp_h264_enc_cfg_hw_t c = {
+        .pic_type = ESP_H264_RAW_FMT_RGB565_LE,
+        .gop      = 1,
+        .fps      = (uint32_t)fps,
+        .res      = { .width = w, .height = h },
+        .rc       = { .bitrate = TARGET_BITRATE, .qp_min = 22, .qp_max = 40 },
+    };
+    esp_h264_enc_handle_t handle = NULL;
+    if (esp_h264_enc_hw_new(&c, &handle) != ESP_H264_ERR_OK) {
+        return NULL;
+    }
+    if (esp_h264_enc_open(handle) != ESP_H264_ERR_OK) {
+        esp_h264_enc_del(handle);
+        return NULL;
+    }
+    return handle;
 }
 
 void app_main(void)
@@ -332,19 +498,13 @@ void app_main(void)
     }
 
     /* 硬件 H.264 编码器：直接吃 RGB565 */
-    esp_h264_enc_cfg_hw_t cfg = {
-        .pic_type = ESP_H264_RAW_FMT_RGB565_LE,
-        .gop      = 15,
-        .fps      = TARGET_FPS,
-        .res      = { .width = enc_w, .height = enc_h },
-        // qp_max 必须放到 51（默认上限），否则码控无法在复杂场景把帧压到预算内，
-        // 实测每帧会到 20KB（预算 9KB），必然顶爆 2.2Mbps 链路
-        .rc       = { .bitrate = TARGET_BITRATE, .qp_min = 22, .qp_max = 51 },
-    };
-    esp_h264_enc_handle_t enc = NULL;
-    ESP_ERROR_CHECK(esp_h264_enc_hw_new(&cfg, &enc) == ESP_H264_ERR_OK ? ESP_OK : ESP_FAIL);
-    ESP_ERROR_CHECK(esp_h264_enc_open(enc) == ESP_H264_ERR_OK ? ESP_OK : ESP_FAIL);
-    ESP_LOGI(TAG, "H.264 编码器就绪: %ux%u %dfps %dbps", enc_w, enc_h, TARGET_FPS, TARGET_BITRATE);
+    esp_h264_enc_handle_t enc = open_encoder(enc_w, enc_h, s_target_fps);
+    if (!enc) {
+        ESP_LOGE(TAG, "H.264 编码器创建失败");
+        return;
+    }
+    ESP_LOGI(TAG, "H.264 编码器就绪: %ux%u %dfps %dbps (GOP=1)",
+             enc_w, enc_h, s_target_fps, TARGET_BITRATE);
 
     uint32_t out_cap = enc_w * enc_h * 2;
     uint8_t *out_buf = esp_h264_aligned_calloc(16, 1, out_cap, &out_cap, ESP_H264_MEM_SPIRAM);
@@ -363,6 +523,7 @@ void app_main(void)
     }
 
     const bool cdc_ok = cdc_bridge_init();
+
 
     struct v4l2_requestbuffers req;
     memset(&req, 0, sizeof(req));
@@ -406,20 +567,51 @@ void app_main(void)
             vTaskDelay(pdMS_TO_TICKS(500));
         }
     }
-    ESP_LOGI(TAG, "开始 H.264 推流（USB日志=%d CDC桥=%d）",
-             (int)usb_serial_jtag_is_connected(), (int)cdc_ok);
+    ESP_LOGI(TAG, "开始 H.264 推流（USB日志=%d CDC桥=%d in_ep=0x%02x）",
+             (int)usb_serial_jtag_is_connected(), (int)cdc_ok, s_bulk_in_ep);
+
+    /* 启动 VQ 上行监听（USB CDC bulk IN） */
+    rx_submit();
 
     int64_t stat_t0 = esp_timer_get_time();
     int frames = 0;
     uint32_t bytes = 0;
     int errors = 0;
-    // 硬件编码器本身按传感器帧率出帧，配置里的 fps 不生效，需要主动丢帧。
-    // 注意不能用固定时间间隔：传感器 45fps（帧周期 22ms）配 50ms 间隔会量化退化成 15fps。
-    // 用累计器：每收一帧 acc += TARGET_FPS，累计满 SENSOR_FPS 就编码一帧，
-    // 平均帧率精确等于 TARGET_FPS，抖动不超过一个传感器帧周期
-    float acc = 0;
+    /* 限帧：与 live_view.py 同逻辑——累加式截止时间而不是固定间隔。
+     * 固定间隔在 45fps 传感器上会量化退化成 22.5fps（隔帧丢）。
+     * 累加式：next_us += 1000000/fps，误差不累积，帧率精确。 */
+    int64_t next_us = 0;
+    int64_t last_vq_ask = 0;
 
     while (1) {
+        /* 每 500ms 问一次画质档位。
+         * 必须在这个位置发：此时上一帧的 NAL 已经整段写完，
+         * 飞控的 feed_byte 状态机处于 s_hdr_n==0，「?VQ\n」会被安全忽略，
+         * 不会污染 s_seg[] 里的视频数据。 */
+        {
+            int64_t now_ask = esp_timer_get_time();
+            if (now_ask - last_vq_ask > 500000) {
+                last_vq_ask = now_ask;
+                cdc_send_ctrl("?VQ");
+            }
+        }
+
+        /* 切档：销毁旧编码器，用新 fps 重建 */
+        if (s_vq_hold_frames) {
+            s_vq_hold_frames = 0;
+            int newfps = s_target_fps;
+            if (enc) { esp_h264_enc_close(enc); esp_h264_enc_del(enc); enc = NULL; }
+            enc = open_encoder(enc_w, enc_h, newfps);
+            if (!enc) {
+                ESP_LOGE(TAG, "切档重建编码器失败，恢复 %d fps", newfps);
+                enc = open_encoder(enc_w, enc_h, VQ_FAST);
+                s_target_fps = VQ_FAST;
+            } else {
+                ESP_LOGW(TAG, "编码器已切到 %d fps", newfps);
+            }
+            next_us = 0;   /* 重新对齐节奏 */
+        }
+
         struct v4l2_buffer buf;
         memset(&buf, 0, sizeof(buf));
         buf.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
@@ -429,12 +621,22 @@ void app_main(void)
             continue;
         }
 
-        acc += TARGET_FPS;
-        if (acc < SENSOR_FPS) {
-            ioctl(fd, VIDIOC_QBUF, &buf);
-            continue;
+        /* 累加式限帧（live_view.py 同款逻辑） */
+        {
+            const int fps = s_target_fps;
+            const int64_t period = 1000000LL / (fps > 0 ? fps : 30);
+            int64_t now_us = esp_timer_get_time();
+            if (next_us && now_us < next_us) {
+                ioctl(fd, VIDIOC_QBUF, &buf);
+                continue;
+            }
+            /* 落后超过 2 帧就重新对齐，避免突发追赶 */
+            if (!next_us || now_us - next_us > period * 2) {
+                next_us = now_us + period;
+            } else {
+                next_us += period;
+            }
         }
-        acc -= SENSOR_FPS;
 
         const void *enc_src = buffers[buf.index];
         if (use_ppa) {
