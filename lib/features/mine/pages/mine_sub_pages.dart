@@ -1371,6 +1371,19 @@ class VersionInfoPage extends ConsumerWidget {
   List<Widget> _buildUpdateHistory() {
     final histories = [
       {
+        'version': 'v3.13.0',
+        'date': '2026-12-01',
+        'content': [
+          'P4 图传升级为自定义 UDP 直推：UDP 5000、16 字节头、1472 分片，XOR 校验片可恢复单片丢失',
+          '自动发现 P4，切回前台自动排空积压，解决延迟越用越长的问题',
+          '画质三档改为只调帧率（质量 10 / 均衡 20 / 快速 30），H.264 与 JPEG 链路都可切换',
+          '云种植支持按气候区推荐作物，补齐 13 种作物动态生长形态',
+          '手柄改为 ESP-NOW 直连，遥控页新增「水平校准」，支持飞行日志导出',
+          '遥控器 OLED 支持中文显示，新增贪吃蛇与超级马里奥小游戏',
+          '需配套烧录最新飞控、P4 与遥控器固件后使用',
+        ],
+      },
+      {
         'version': 'v3.12.0',
         'date': '2026-11-26',
         'content': [
