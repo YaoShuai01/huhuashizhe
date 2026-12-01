@@ -21,6 +21,9 @@
 #define STATUS_LED_GREEN_AT_MS 180
 #define STATUS_LED_BLUE2_AT_MS 1500
 
+// 控制台命令行处理（定义在下方 USB 桥区域），setup 里注册给 VideoBridge
+static void serialLogHandleLine(const char* line);
+
 #if defined(ESPFC_HAL_C_LINKAGE_ENTRY)
 // esp8266 and pico expect C-style linkage
 extern "C" void setup();
@@ -150,6 +153,8 @@ void setup()
 
   espfc.load();
   videoBridgeBegin();
+  // USB 接收字节归 VideoBridge，控制台命令行（LIST/DUMP）通过行回调进来
+  videoBridgeSetLineHandler(serialLogHandleLine);
   Task::create(gyroTask, "gyroTask", 8192, nullptr, Task::Priority::High, 1);
   // pidTask（PID 计算+电机输出）绝不能低于图传任务！Task::Priority::Low 映射为
   // FreeRTOS 优先级 1，而图传 SPI 任务是 2、遥控 UDP 是 3——视频满载时 pidTask
@@ -230,64 +235,59 @@ enum StatusLedColor
 #define HHS_USB Serial
 #endif
 
-static String g_serialCmd;
+// 控制台命令行处理：由 VideoBridge 的 USB 接收任务回调（USB 口同时是
+// 视频通道和控制台，字节归 VideoBridge 读，这里只处理完整的 ASCII 行）
+static void serialLogHandleLine(const char* line)
+{
+  String g_serialCmd = String(line);
+  g_serialCmd.trim();
+  if (g_serialCmd.startsWith("LIST") || g_serialCmd.startsWith("DUMP"))
+  {
+    const bool dump = g_serialCmd.startsWith("DUMP");
+    String target = g_serialCmd.substring(4);
+    target.trim();
+    File root = LittleFS.open("/");
+    File f = root.openNextFile();
+    while (f)
+    {
+      const String n = String(f.name());
+      if (!f.isDirectory() && n.endsWith(".csv"))
+      {
+        String base = n;
+        if (base.startsWith("/")) base = base.substring(1);
+        const bool match = target.length() == 0 || base == target;
+        if (match)
+        {
+          printf("===FILE %s %u===\r\n", base.c_str(), (unsigned)f.size());
+          fflush(stdout);
+          if (dump)
+          {
+            uint8_t buf[256];
+            int chunks = 0;
+            while (f.available())
+            {
+              const size_t rd = f.read(buf, sizeof(buf));
+              if (!rd) break;
+              HHS_USB.write(buf, rd);
+              // 大文件连续发送会长时间占用 loop 任务触发看门狗，定期让出
+              if ((++chunks & 7) == 0) vTaskDelay(1);
+            }
+            printf("\r\n===END===\r\n");
+          }
+        }
+      }
+      f = root.openNextFile();
+    }
+    root.close();
+    printf("===DONE===\r\n");
+    fflush(stdout);
+  }
+}
 
 static void serialLogCommand()
 {
-  while (HHS_USB.available())
-  {
-    const char c = (char)HHS_USB.read();
-    if (c == '\n')
-    {
-      g_serialCmd.trim();
-      if (g_serialCmd.startsWith("LIST") || g_serialCmd.startsWith("DUMP"))
-      {
-        const bool dump = g_serialCmd.startsWith("DUMP");
-        String target = g_serialCmd.substring(4);
-        target.trim();
-        File root = LittleFS.open("/");
-        File f = root.openNextFile();
-        while (f)
-        {
-          const String n = String(f.name());
-          if (!f.isDirectory() && n.endsWith(".csv"))
-          {
-            String base = n;
-            if (base.startsWith("/")) base = base.substring(1);
-            const bool match = target.length() == 0 || base == target;
-            if (match)
-            {
-              printf("===FILE %s %u===\r\n", base.c_str(), (unsigned)f.size());
-              fflush(stdout);
-              if (dump)
-              {
-                uint8_t buf[256];
-                int chunks = 0;
-                while (f.available())
-                {
-                  const size_t rd = f.read(buf, sizeof(buf));
-                  if (!rd) break;
-                  HHS_USB.write(buf, rd);
-                  // 大文件连续发送会长时间占用 loop 任务触发看门狗，定期让出
-                  if ((++chunks & 7) == 0) vTaskDelay(1);
-                }
-                printf("\r\n===END===\r\n");
-              }
-            }
-          }
-          f = root.openNextFile();
-        }
-        root.close();
-        printf("===DONE===\r\n");
-        fflush(stdout);
-      }
-      g_serialCmd = "";
-    }
-    else if (c != '\r')
-    {
-      if (g_serialCmd.length() < 40) g_serialCmd += c;
-    }
-  }
+  // 字节读取已由 VideoBridge 负责（避免两个读者抢 USB-Serial-JTAG 的 RX FIFO），
+  // 这里保留为空以兼容旧的 loop 调用点
 }
 
 void loop()

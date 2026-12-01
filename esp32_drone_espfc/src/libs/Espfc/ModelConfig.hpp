@@ -1154,18 +1154,22 @@ public:
 
     output.protocol = ESC_PROTOCOL_PWM;
     output.async = true;
-    output.rate = 50;
+    // 200Hz：安全折中。50Hz 时 PID 滞后 20ms 必然打摆；480Hz 部分廉价电调
+    // 误读快速脉冲（实测烧电调后回退）。200Hz 是绝大多数模拟电调的稳妥区
+    output.rate = 200;
     output.motorIdle = 550;
     output.minCommand = 1000;
     output.maxThrottle = 2000;
 
-    failsafe.delay = 10; // 1s without UDP frames -> disarm
+    failsafe.delay = 20; // 2s without UDP frames -> failsafe
 
     // conservative starting point for a 250-450mm quad, tune with Betaflight Configurator
     // P=30 reduced from 35 to prevent high-frequency oscillation that flips the quad
     // D 项对振动最敏感，实测悬停时 D 输出跟着振动乱跳，20 -> 10
-    pid[FC_PID_ROLL] = {30, 20, 10, 60};
-    pid[FC_PID_PITCH] = {30, 20, 10, 60};
+    // F450 大桨机架（1045桨+2212/920KV）实测 P30/D10 仍打摆（电机1400<->2000us），
+    // 再降到 P22/I15/D5/F40：大桨慢电机对增益的容忍度远低于穿越机默认值
+    pid[FC_PID_ROLL] = {22, 15, 5, 40};
+    pid[FC_PID_PITCH] = {22, 15, 5, 40};
     // 偏航 P/I 提高：日志显示 136deg/s 自旋时 PID 只输出 12% 差速，压不住
     pid[FC_PID_YAW] = {40, 60, 0, 0};
     pid[FC_PID_LEVEL] = {35, 0, 0, 0};

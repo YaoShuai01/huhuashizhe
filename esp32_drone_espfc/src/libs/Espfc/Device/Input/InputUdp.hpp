@@ -6,6 +6,7 @@
 #include "Model.hpp"
 #include <cstddef>
 #include <cstdint>
+#include <esp_now.h>
 
 #if defined(ESPFC_UDP_RX)
 
@@ -42,6 +43,20 @@ private:
   void applyMotorTest(uint32_t now);
   void linkLost();
 
+  // ESP-NOW：手柄点对点直连，不占 AP 客户端名额
+  static void onEspNowRecv(const esp_now_recv_info_t* info, const uint8_t* data, int len);
+  void pollEspNow(uint32_t now);
+  void sendTelemetry(uint32_t now);
+  bool addRcPeer(const uint8_t* mac);
+
+  static InputUdp* _nowSelf;
+  uint8_t _rcMac[6] = {0, 0, 0, 0, 0, 0};
+  bool _rcMacValid = false;
+  bool _espNow = false;
+  uint32_t _telemetryMs = 0;
+  uint32_t _nowLogMs = 0;
+  void* _rxQueue = nullptr;
+
   Model& _model;
   volatile uint16_t _channels[CHANNELS] = {1500, 1500, 1000, 1500, 1000, 1800};
   volatile uint32_t _lastPacketMs = 0;
@@ -67,8 +82,8 @@ private:
   static constexpr uint16_t ARM_ON = 1800;
   static constexpr uint16_t ARM_OFF = 1000;
   static constexpr uint16_t ANGLE_ON = 1800;
-  static constexpr uint32_t LINK_TIMEOUT_MS = 1000;
-  static constexpr uint32_t DISARM_TIMEOUT_MS = 3000;
+  static constexpr uint32_t LINK_TIMEOUT_MS = 2000;   // 短暂丢包不切油门
+  static constexpr uint32_t DISARM_TIMEOUT_MS = 10000; // 失联 10 秒才自动上锁
 };
 
 } // namespace Espfc::Device::Input

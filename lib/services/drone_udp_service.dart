@@ -222,6 +222,14 @@ class DroneUdpService {
     return r != null && r['ok'] == 1;
   }
 
+  /// 加速度计水平校准：上锁状态、飞机放在真正水平的面上静止约 2 秒。
+  /// 漂移的头号病因就是没做过这一步——角度模式的"水平零点"是歪的，
+  /// 飞机会持续往一边修正，表现为起飞后往固定方向漂
+  Future<bool> calibrateAccel() async {
+    final r = await _httpGet('/api/accelcal');
+    return r != null && r['ok'] == 1;
+  }
+
   /// 读取前后/左右/旋转微调（水平单位 0.1 度，旋转单位 0.1 度/秒）
   Future<Map<String, int>?> getTrim() async {
     final r = await _httpGet('/api/trimget');

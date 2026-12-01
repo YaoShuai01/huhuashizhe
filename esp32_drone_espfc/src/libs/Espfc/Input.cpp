@@ -233,16 +233,15 @@ bool FAST_CODE_ATTR Input::failsafe(InputStatus status)
 
   // stage 2 timeout
   _model.state.input.lossTime = micros() - _model.state.input.frameTime;
-  if (_model.state.input.lossTime > std::clamp<uint32_t>(_model.config.failsafe.delay, 2u, 200u) * TENTH_TO_US)
+  // 最少 2 秒才进入 stage2，避免 NVS 里旧的 1 秒配置继续切油门
+  if (_model.state.input.lossTime > std::clamp<uint32_t>(_model.config.failsafe.delay, 20u, 200u) * TENTH_TO_US)
   {
     failsafeStage2();
     return true;
   }
 
-  // stage 1 timeout (500ms). The phone app sends a heartbeat every 200ms when
-  // the sticks are idle; the old 200ms threshold caused periodic failsafe
-  // throttle cuts (visible as motor stutter).
-  if (_model.state.input.lossTime >= 5 * TENTH_TO_US)
+  // stage 1 timeout 1.5s。旧 500ms 在 WiFi 抖动时会导致电机顿挫。
+  if (_model.state.input.lossTime >= 15 * TENTH_TO_US)
   {
     failsafeStage1();
     return true;

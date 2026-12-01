@@ -7,12 +7,14 @@
 #include <Preferences.h>
 #include <WiFi.h>
 #include <WiFiUdp.h>
+#include <esp_now.h>
 #include <esp_wifi.h>
 #include <driver/ledc.h>
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
 #include <freertos/FreeRTOS.h>
+#include <freertos/queue.h>
 #include <freertos/task.h>
 
 #include "Control/Controller.hpp"
@@ -25,6 +27,15 @@ namespace {
 constexpr uint16_t UDP_PORT = 8888;
 constexpr const char* AP_SSID = "HuHuaShiZhe-Drone";
 constexpr int AP_CHANNEL = 6;
+
+// ESP-NOW 收包缓冲：回调只搬运数据，解析统一在 RC 任务里做，
+// 避免在 WiFi 任务上下文里改模型状态。
+struct RcNowFrame
+{
+  uint8_t mac[6];
+  uint8_t len;
+  char buf[96];
+};
 // Android may reconnect with a randomized MAC; stale entries hold slots until
 // timeout, so keep enough headroom to avoid "can see but cannot join".
 constexpr int AP_MAX_CONN = 8; // phone + vision board + retries
@@ -139,6 +150,8 @@ constexpr int PITCH_SIGN = 1;
 constexpr int YAW_SIGN = 1;
 } // namespace
 
+InputUdp* InputUdp::_nowSelf = nullptr;
+
 int InputUdp::begin(void)
 {
   // Optional ESC throttle-range calibration on the next power-up: hold 2000us
@@ -207,11 +220,31 @@ int InputUdp::begin(void)
   }
 
   // 图传下行实测只有 2.2Mbps（191 pkt/s），像是 AP 一直在用 11b/低速率发。
-  // 强制只用 11n 并固定 MCS5（57.8Mbps，-40dBm 下余量足够），把空口下限抬起来。
+  // 固定 MCS5（57.8Mbps，-40dBm 下余量足够），把空口下限抬起来。
+  // 但协议不能只留 11n：ESP-NOW 默认走 1Mbps 11b 速率，剔掉 11b 后
+  // 手柄的 ESP-NOW 帧会被驱动拒发。数据帧仍由下行的 MCS5 强制高速率。
   {
-    const esp_err_t pr = esp_wifi_set_protocol(WIFI_IF_AP, WIFI_PROTOCOL_11N);
+    const esp_err_t pr =
+        esp_wifi_set_protocol(WIFI_IF_AP, WIFI_PROTOCOL_11B | WIFI_PROTOCOL_11G | WIFI_PROTOCOL_11N);
     const esp_err_t rr = esp_wifi_config_80211_tx_rate(WIFI_IF_AP, WIFI_PHY_RATE_MCS5_LGI);
-    printf("[WIFI] ap 11n=%d mcs5=%d\n", (int)pr, (int)rr);
+    printf("[WIFI] ap protocol=%d mcs5=%d\n", (int)pr, (int)rr);
+    fflush(stdout);
+  }
+
+  // ESP-NOW：手柄不再当 AP 客户端（AP 名额留给手机），直接点对点发控制帧，
+  // 飞控 10Hz 回遥测。这样再也不会出现「手机能搜到、一连就被踢」。
+  if (esp_now_init() == ESP_OK)
+  {
+    _nowSelf = this;
+    _rxQueue = xQueueCreate(8, sizeof(RcNowFrame));
+    esp_now_register_recv_cb(&InputUdp::onEspNowRecv);
+    _espNow = (_rxQueue != nullptr);
+    printf("[NOW] esp-now ready ch=%d\n", AP_CHANNEL);
+    fflush(stdout);
+  }
+  else
+  {
+    printf("[NOW] esp-now init failed\n");
     fflush(stdout);
   }
 
@@ -263,6 +296,21 @@ void InputUdp::taskLoop()
   for (;;)
   {
     const uint32_t now = millis();
+
+    // ESP-NOW 链路：先收手柄控制帧，再回 10Hz 遥测
+    if (_espNow)
+    {
+      pollEspNow(now);
+      sendTelemetry(now);
+    }
+    if (now - _nowLogMs >= 5000)
+    {
+      _nowLogMs = now;
+      printf("[NOW] up=%d rc=%d pkts=%lu last=%lums\n", (int)_espNow, _rcMacValid ? 1 : 0,
+             (unsigned long)_packets, (unsigned long)(_lastPacketMs ? now - _lastPacketMs : 0));
+      fflush(stdout);
+    }
+
     const int size = udp.parsePacket();
     if (size > 0)
     {
@@ -705,6 +753,20 @@ void InputUdp::parse(const char* buf, size_t len)
         // Emergency disarm; there is no automatic takeoff anymore.
         _disarmLatch = true;
       }
+      else if (strcmp(key, "CAL") == 0 && v != 0)
+      {
+        // 传感器校准套件（仅上锁且空闲时接受）：
+        // CAL:1 水平校准  CAL:2 陀螺零偏  CAL:3 磁力计（触发后需缓慢旋转飞机一圈）
+        // CAL:4 气压高度零点重置（原地静止 3 秒重新采样地面气压）
+        // calibrationActive() 会拒绝校准进行中的重复触发
+        if (!_model.isModeActive(MODE_ARMED) && !_model.calibrationActive())
+        {
+          if (v == 1) _model.calibrateAccel();
+          else if (v == 2) _model.calibrateGyroBias();
+          else if (v == 3) _model.calibrateMag();
+          else if (v == 4) _model.state.baro.altitudeBiasSamples = 3 * _model.state.baro.rate;
+        }
+      }
     }
     token = strtok_r(nullptr, ";", &save);
   }
@@ -845,6 +907,81 @@ size_t InputUdp::getChannelCount() const
 bool InputUdp::needAverage() const
 {
   return false;
+}
+
+// ---- ESP-NOW ----
+
+void InputUdp::onEspNowRecv(const esp_now_recv_info_t* info, const uint8_t* data, int len)
+{
+  InputUdp* self = _nowSelf;
+  if (!self || !self->_rxQueue || !info || !info->src_addr || !data || len <= 0) return;
+
+  RcNowFrame f;
+  f.len = (uint8_t)std::min(len, (int)sizeof(f.buf) - 1);
+  memcpy(f.mac, info->src_addr, 6);
+  memcpy(f.buf, data, f.len);
+  f.buf[f.len] = 0;
+  xQueueSend((QueueHandle_t)self->_rxQueue, &f, 0);
+}
+
+void InputUdp::pollEspNow(uint32_t now)
+{
+  RcNowFrame f;
+  while (_rxQueue && xQueueReceive((QueueHandle_t)_rxQueue, &f, 0) == pdTRUE)
+  {
+    parse(f.buf, f.len);
+    _lastPacketMs = now;
+    _packets++;
+    _newFrame = true;
+    _linked = true;
+    if (!_rcMacValid || memcmp(_rcMac, f.mac, 6) != 0)
+    {
+      memcpy(_rcMac, f.mac, 6);
+      _rcMacValid = true;
+      addRcPeer(_rcMac);
+      printf("[NOW] rc mac %02x:%02x:%02x:%02x:%02x:%02x\n",
+             _rcMac[0], _rcMac[1], _rcMac[2], _rcMac[3], _rcMac[4], _rcMac[5]);
+      fflush(stdout);
+    }
+  }
+}
+
+bool InputUdp::addRcPeer(const uint8_t* mac)
+{
+  if (esp_now_is_peer_exist(mac)) return true;
+  esp_now_peer_info_t peer = {};
+  memcpy(peer.peer_addr, mac, 6);
+  peer.channel = 0; // 0 = 跟随 AP 当前信道
+  peer.ifidx = WIFI_IF_AP;
+  peer.encrypt = false;
+  return esp_now_add_peer(&peer) == ESP_OK;
+}
+
+// 10Hz 回遥测（全整数，避免浮点解析差异）：
+// TLM:解锁,高度cm,升降cm/s,卫星,横滚0.1度,俯仰0.1度,航向0.1度,速度0.1m/s,定位
+void InputUdp::sendTelemetry(uint32_t now)
+{
+  if (!_rcMacValid) return;
+  if (now - _telemetryMs < 100) return;
+  _telemetryMs = now;
+
+  const auto& e = _model.state.attitude.euler;
+  const auto& gps = _model.state.gps;
+  char buf[96];
+  // 第 10 字段 = 禁止解锁标志位（bit0 陀螺 bit1/2/4 信号 bit5 失控起飞 bit6 碰撞
+  // bit7 油门 bit8 倾角 bit9 开机保护 bit12 校准中 bit13 CLI），旧版遥控器只解析 9 字段不受影响
+  const int len = snprintf(buf, sizeof(buf), "TLM:%d,%d,%d,%d,%d,%d,%d,%d,%d,%d",
+                           _model.isModeActive(MODE_ARMED) ? 1 : 0,
+                           (int)lroundf(_model.state.baro.altitudeGround * 100.0f),
+                           (int)lroundf(_model.state.baro.vario * 100.0f),
+                           (int)gps.numSats,
+                           (int)lroundf(e[AXIS_ROLL] * 572.958f),
+                           (int)lroundf(e[AXIS_PITCH] * 572.958f),
+                           (int)lroundf(e[AXIS_YAW] * 572.958f),
+                           (int)(gps.velocity.raw.groundSpeed / 100),
+                           gps.fix ? 1 : 0,
+                           (int)_model.state.mode.armingDisabledFlags);
+  if (len > 0) esp_now_send(_rcMac, (const uint8_t*)buf, (size_t)len);
 }
 
 } // namespace Espfc::Device::Input

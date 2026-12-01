@@ -1103,6 +1103,33 @@ class _RemoteControlPageState extends ConsumerState<RemoteControlPage>
                       ),
                     ),
                   ),
+                  const SizedBox(height: 8),
+                  SizedBox(
+                    width: double.infinity,
+                    height: 44,
+                    child: ElevatedButton.icon(
+                      onPressed: () async {
+                        if (_udp.armed) {
+                          _toast('请先上锁再校准水平', error: true);
+                          return;
+                        }
+                        final ok = await _udp.calibrateAccel();
+                        _toast(ok
+                            ? '水平校准开始：飞机放平保持静止约 2 秒'
+                            : '校准被拒绝：请上锁并确认已连接',
+                            error: !ok);
+                        setSheet(() {});
+                      },
+                      icon: const Icon(Icons.linear_scale, size: 18),
+                      label: const Text('水平校准（漂移必做，飞机放平）'),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: Colors.orange.shade700,
+                        foregroundColor: Colors.white,
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(10)),
+                      ),
+                    ),
+                  ),
                 ],
               ),
             ),

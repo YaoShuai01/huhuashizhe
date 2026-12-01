@@ -111,8 +111,9 @@ void Actuator::updateArmingDisabled()
   }
   if (_model.isFeatureActive(FEATURE_GPS))
   {
-    _model.setArmingDisabled(ARMING_DISABLED_GPS,
-                             !_model.state.gps.present || _model.state.gps.numSats < _model.config.gps.minSats);
+    // GPS 只做遥测参考：仅当配置了最低卫星数(minSats>0)才阻挡解锁。
+    // minSats=0 时模块在不在、有没有定位都不影响解锁，方便地面测试。
+    _model.setArmingDisabled(ARMING_DISABLED_GPS, _model.state.gps.numSats < _model.config.gps.minSats);
   }
 }
 

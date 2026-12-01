@@ -1,7 +1,12 @@
 #pragma once
 
-// P4 → 飞控 SPI 图传桥：接收 H.264 NAL，按 1400 字节分段 UDP 单播给手机 APP
+// P4 → 飞控图传桥：USB-Serial-JTAG 收 H.264 NAL，按 1400 字节分段 UDP 单播给手机 APP
 void videoBridgeBegin();
+
+// 注册"非视频字节行处理器"：USB 口同时是视频通道和控制台，
+// VideoBridge 收到以 \n 结尾的 ASCII 行（如 PC 发的 LIST/DUMP 命令）时回调
+typedef void (*VbLineHandler)(const char* line);
+void videoBridgeSetLineHandler(VbLineHandler cb);
 
 // espfc.begin() 启动 WiFi AP 后由 main.cpp 置位。
 // 图传任务必须等它为真才能建 socket：lwIP 未初始化时 socket 调用会断言重启。

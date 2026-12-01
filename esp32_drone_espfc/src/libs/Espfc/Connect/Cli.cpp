@@ -1,4 +1,5 @@
 #include "Connect/Cli.hpp"
+#include <LittleFS.h>
 #include "Device/GyroDevice.hpp"
 #include "Hal/Board.hpp"
 #include "Hal/Wifi.hpp"
@@ -1307,6 +1308,55 @@ void Cli::execute(CliCmd& cmd, Stream::Printer& s)
     _model.save();
     s.println("# Saved, type reboot to apply changes");
     s.println();
+  }
+  else if (std::strcmp(cmd.args[0], "logdump") == 0)
+  {
+    // 导出飞行日志：logdump [编号]，无参数=最新一份，CSV 逐块输出，结尾 "END"
+    int idx = -1;
+    if (cmd.args[1]) idx = std::atoi(cmd.args[1]);
+    if (idx < 0)
+    {
+      idx = -1;
+      for (int i = 0; i < 1000; i++)
+      {
+        char p[32];
+        snprintf(p, sizeof(p), "/flight_%03d.csv", i);
+        if (!LittleFS.exists(p)) break;
+        idx = i;
+      }
+    }
+    if (idx < 0)
+    {
+      s.println("no logs");
+    }
+    else
+    {
+      char path[32];
+      snprintf(path, sizeof(path), "/flight_%03d.csv", idx);
+      File f = LittleFS.open(path, FILE_READ);
+      if (!f)
+      {
+        s.println("not found");
+      }
+      else
+      {
+        s.print("dump ");
+        s.print(path);
+        s.print(' ');
+        s.print((unsigned)f.size());
+        s.println(" bytes");
+        uint8_t buf[256];
+        while (f.available())
+        {
+          int n = f.read(buf, sizeof(buf));
+          if (n <= 0) break;
+          s.write(buf, (size_t)n);
+        }
+        s.println();
+        s.println("END");
+        f.close();
+      }
+    }
   }
   else if (std::strcmp(cmd.args[0], "scaler") == 0)
   {

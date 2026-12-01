@@ -83,6 +83,14 @@ static int      s_seg_n = 0;
 static uint32_t s_frame_seq = 0;
 static volatile uint32_t s_drop_segs = 0;
 
+// 非视频行处理器（由 main.cpp 注册，处理 LIST/DUMP 等控制台命令）
+static VbLineHandler s_line_cb = nullptr;
+
+void videoBridgeSetLineHandler(VbLineHandler cb)
+{
+    s_line_cb = cb;
+}
+
 // H.264 NAL 类型统计（5=IDR, 7=SPS, 8=PPS, 1=非IDR slice）
 static uint32_t s_cnt_sps = 0;
 static uint32_t s_cnt_pps = 0;
@@ -377,6 +385,8 @@ static void videoBridgeTask(void* arg)
     }
 
     uint8_t tmp[256];
+    char line[48];
+    int line_n = 0;
 
     uint32_t statT = millis();
     uint32_t statBytes = 0;
@@ -385,6 +395,26 @@ static void videoBridgeTask(void* arg)
         const int n = usb_serial_jtag_read_bytes(tmp, sizeof(tmp), pdMS_TO_TICKS(20));
         for (int i = 0; i < n; i++) {
             feed_byte(tmp[i]);
+
+            // 同一口兼顾控制台：收集可打印 ASCII 行，\n 结束时交给行处理器。
+            // 视频二进制流里凑出 "DUMP\n" 这种序列的概率可忽略；
+            // 不可打印字节会不断重置行缓冲，天然防误触发
+            const char c = (char)tmp[i];
+            if (s_line_cb) {
+                if (c == '\n') {
+                    line[line_n] = '\0';
+                    if (line_n > 0) {
+                        printf("[VB] line rx: %s\n", line);
+                        fflush(stdout);
+                        s_line_cb(line);
+                    }
+                    line_n = 0;
+                } else if (c >= 0x20 && c < 0x7F && line_n < (int)sizeof(line) - 1) {
+                    line[line_n++] = c;
+                } else if (c != '\r') {
+                    line_n = 0;
+                }
+            }
         }
         statBytes += (uint32_t)n;
 
