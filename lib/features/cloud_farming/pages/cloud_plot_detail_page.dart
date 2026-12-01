@@ -167,7 +167,6 @@ class _CloudPlotDetailPageState extends ConsumerState<CloudPlotDetailPage> {
     bool preview,
     bool hasPhoto,
   ) {
-    final stageIdx = g?.idx ?? 0;
     // 当前阶段对应的植株形态 + 阶段内进度（让叠层随日期逐日生长）
     final form = g == null ? 0 : _growthForm(g.stage.name);
     final inner = ((g?.stagePct ?? 0) / 100).clamp(0.0, 1.0);
@@ -180,7 +179,14 @@ class _CloudPlotDetailPageState extends ConsumerState<CloudPlotDetailPage> {
           children: [
             Positioned.fill(
               child: !_photo
-                  ? CropScene(stageIdx: stageIdx, height: 188)
+                  ? CropScene(
+                      stageIdx: form,
+                      height: 188,
+                      // 动态模式也按作物绘制，保证「动态 / 实景」形态一致
+                      plantPainter: (canvas, base, unit, idx, sway) =>
+                          _paintPlant(canvas, base, unit, idx, sway,
+                              plot.cropId ?? 'rapeseed'),
+                    )
                   : hasPhoto
                       ? Image.file(
                           File(photoPath!),
@@ -199,6 +205,7 @@ class _CloudPlotDetailPageState extends ConsumerState<CloudPlotDetailPage> {
                     opacity: (_simMix / 100).clamp(0.0, 1.0),
                     child: CustomPaint(
                       painter: _SceneOverlayPainter(
+                        cropId: plot.cropId ?? 'rapeseed',
                         stageIdx: form,
                         inner: inner,
                       ),
@@ -869,7 +876,10 @@ class _CloudPlotDetailPageState extends ConsumerState<CloudPlotDetailPage> {
                   children: [
                     Positioned.fill(
                       child: CustomPaint(
-                        painter: _CloseupPainter(stageIdx: g.idx),
+                        painter: _CloseupPainter(
+                          cropId: plot.cropId ?? 'rapeseed',
+                          stageIdx: _growthForm(g.stage.name),
+                        ),
                       ),
                     ),
                     _closeupLabel(
@@ -1738,7 +1748,11 @@ class _Sheet extends StatelessWidget {
 
 /// 把作物阶段名称映射到植株绘制形态（0 播种/发芽 … 7 成熟）
 int _growthForm(String stageName) {
-  if (stageName.contains('播种') || stageName.contains('发芽')) return 0;
+  if (stageName.contains('播种') ||
+      stageName.contains('发芽') ||
+      stageName.contains('下种')) {
+    return 0;
+  }
   if (stageName.contains('出苗')) return 1;
   if (stageName.contains('幼苗')) return 2;
   if (stageName.contains('莲座') ||
@@ -1749,27 +1763,42 @@ int _growthForm(String stageName) {
   if (stageName.contains('拔节') ||
       stageName.contains('蕾薹') ||
       stageName.contains('抽雄') ||
-      stageName.contains('抽穗')) {
+      stageName.contains('抽穗') ||
+      stageName.contains('现蕾') ||
+      stageName.contains('伸长')) {
     return 4;
   }
-  if (stageName.contains('开花') || stageName.contains('吐丝')) return 5;
+  if (stageName.contains('开花') ||
+      stageName.contains('吐丝') ||
+      stageName.contains('下针')) {
+    return 5;
+  }
   if (stageName.contains('结荚') ||
+      stageName.contains('结铃') ||
+      stageName.contains('结薯') ||
+      stageName.contains('饱果') ||
       stageName.contains('灌浆') ||
       stageName.contains('鼓粒')) {
     return 6;
   }
-  if (stageName.contains('成熟')) return 7;
+  if (stageName.contains('吐絮') || stageName.contains('成熟')) return 7;
   return 2;
 }
 
 /// 实景底图上的透明植株层（照片 ↔ 模拟混合）
 class _SceneOverlayPainter extends CustomPainter {
+  /// 作物 id，决定植株形态（油菜 / 水稻 / 小麦 / 玉米 / 大豆 / 小白菜）
+  final String cropId;
   /// 植株形态（0 种子 … 7 成熟），由当前阶段名称映射
   final int stageIdx;
   /// 当前阶段内进度 0—1，让植株随天数逐日长高
   final double inner;
 
-  _SceneOverlayPainter({required this.stageIdx, this.inner = 0.5});
+  _SceneOverlayPainter({
+    required this.cropId,
+    required this.stageIdx,
+    this.inner = 0.5,
+  });
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -1796,6 +1825,7 @@ class _SceneOverlayPainter extends CustomPainter {
         size.height * (0.55 + (i % 3) * 0.025) * grow,
         stageIdx,
         (((i * 37) % 11) - 5) * 0.014,
+        cropId,
       );
     }
     for (var i = 0; i < 6; i++) {
@@ -1805,20 +1835,24 @@ class _SceneOverlayPainter extends CustomPainter {
         size.height * (0.82 + (i % 2) * 0.05) * grow,
         stageIdx,
         (((i * 53) % 11) - 5) * 0.012,
+        cropId,
       );
     }
   }
 
   @override
   bool shouldRepaint(covariant _SceneOverlayPainter old) =>
-      old.stageIdx != stageIdx || (old.inner - inner).abs() > 0.001;
+      old.cropId != cropId ||
+      old.stageIdx != stageIdx ||
+      (old.inner - inner).abs() > 0.001;
 }
 
 /// 幼苗特写：单株放大 + 土壤剖面
 class _CloseupPainter extends CustomPainter {
+  final String cropId;
   final int stageIdx;
 
-  _CloseupPainter({required this.stageIdx});
+  _CloseupPainter({required this.cropId, required this.stageIdx});
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -1871,15 +1905,60 @@ class _CloseupPainter extends CustomPainter {
       canvas.drawPath(path, rootPaint);
     }
 
-    _paintPlant(canvas, base, size.height * 1.10, stageIdx, 0);
+    _paintPlant(canvas, base, size.height * 1.10, stageIdx, 0, cropId);
   }
 
   @override
   bool shouldRepaint(covariant _CloseupPainter old) =>
-      old.stageIdx != stageIdx;
+      old.cropId != cropId || old.stageIdx != stageIdx;
 }
 
-void _paintPlant(
+/// 按作物分派植株画法：不同作物在相同生长阶段应有不同形态
+void _paintPlant(Canvas canvas, Offset base, double unit, int stageIdx,
+    double sway, String cropId) {
+  switch (cropId) {
+    case 'rice':
+      _paintRice(canvas, base, unit, stageIdx, sway);
+      break;
+    case 'wheat':
+    case 'highland_barley':
+      // 青稞与小麦同属麦类，复用立穗 + 麦芒画法
+      _paintWheat(canvas, base, unit, stageIdx, sway);
+      break;
+    case 'corn':
+      _paintCorn(canvas, base, unit, stageIdx, sway);
+      break;
+    case 'soybean':
+      _paintSoybean(canvas, base, unit, stageIdx, sway);
+      break;
+    case 'pakchoi':
+      _paintPakchoi(canvas, base, unit, stageIdx, sway);
+      break;
+    case 'potato':
+      _paintPotato(canvas, base, unit, stageIdx, sway);
+      break;
+    case 'peanut':
+      _paintPeanut(canvas, base, unit, stageIdx, sway);
+      break;
+    case 'cotton':
+      _paintCotton(canvas, base, unit, stageIdx, sway);
+      break;
+    case 'sorghum':
+      _paintSorghum(canvas, base, unit, stageIdx, sway);
+      break;
+    case 'millet':
+      _paintMillet(canvas, base, unit, stageIdx, sway);
+      break;
+    case 'sugarcane':
+      _paintSugarcane(canvas, base, unit, stageIdx, sway);
+      break;
+    default:
+      _paintRapeseed(canvas, base, unit, stageIdx, sway);
+  }
+}
+
+/// 油菜：直立茎 + 宽叶，蕾薹起抽薹，花期为黄色花，结荚为角果
+void _paintRapeseed(
     Canvas canvas, Offset base, double unit, int stageIdx, double sway) {
   final gold = stageIdx >= 7;
   final stemColor = gold ? const Color(0xFFB3924F) : const Color(0xFF3F8F3F);
@@ -2046,5 +2125,998 @@ void _paintPod(
     ),
     Paint()..color = color,
   );
+  canvas.restore();
+}
+
+// ---------------------------------------------------------------------------
+// 各作物专属植株形态
+// ---------------------------------------------------------------------------
+
+/// 种子破土：所有作物共用，颜色随作物种子变化
+void _paintSeed(Canvas canvas, Offset base, double unit, Color seedColor) {
+  canvas.drawLine(
+    Offset(base.dx, base.dy - 1),
+    Offset(base.dx + unit * 0.05, base.dy - unit * 0.11),
+    Paint()
+      ..color = const Color(0xFF8BC34A)
+      ..strokeWidth = 1.2
+      ..strokeCap = StrokeCap.round,
+  );
+  canvas.drawOval(
+    Rect.fromCenter(
+      center: Offset(base.dx, base.dy - 2),
+      width: unit * 0.10,
+      height: unit * 0.055,
+    ),
+    Paint()..color = seedColor,
+  );
+  canvas.drawOval(
+    Rect.fromCenter(
+      center: Offset(base.dx + unit * 0.10, base.dy - unit * 0.13),
+      width: unit * 0.08,
+      height: unit * 0.045,
+    ),
+    Paint()..color = const Color(0xFFA5D16A),
+  );
+}
+
+/// 细长叶片（水稻 / 小麦）：从基部抽出，带弯曲
+void _paintBlade(
+    Canvas canvas, Offset base, double height, double bend, Color color) {
+  final path = Path()
+    ..moveTo(base.dx, base.dy)
+    ..quadraticBezierTo(base.dx + height * bend, base.dy - height * 0.55,
+        base.dx + height * bend * 1.7, base.dy - height);
+  canvas.drawPath(
+    path,
+    Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2.0
+      ..strokeCap = StrokeCap.round,
+  );
+}
+
+Offset _quadPoint(Offset p0, Offset p1, Offset p2, double t) {
+  final u = 1 - t;
+  return Offset(
+    u * u * p0.dx + 2 * u * t * p1.dx + t * t * p2.dx,
+    u * u * p0.dy + 2 * u * t * p1.dy + t * t * p2.dy,
+  );
+}
+
+/// 稻穗：抽穗后垂下，灌浆后结粒
+void _paintRicePanicle(
+    Canvas canvas, Offset top, double len, Color color, bool full) {
+  final p1 = Offset(top.dx + len * 0.55, top.dy - len * 0.30);
+  final p2 = Offset(top.dx + len * 1.05, top.dy + len * 0.28);
+  canvas.drawPath(
+    Path()
+      ..moveTo(top.dx, top.dy)
+      ..quadraticBezierTo(p1.dx, p1.dy, p2.dx, p2.dy),
+    Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.4
+      ..strokeCap = StrokeCap.round,
+  );
+  final n = full ? 7 : 4;
+  for (var i = 0; i < n; i++) {
+    final pt = _quadPoint(top, p1, p2, (i + 1) / (n + 1));
+    canvas.drawOval(
+      Rect.fromCenter(
+        center: Offset(pt.dx, pt.dy + len * 0.04),
+        width: len * 0.16,
+        height: len * 0.30,
+      ),
+      Paint()..color = color,
+    );
+  }
+}
+
+/// 麦穗：直立穗 + 麦芒
+void _paintWheatSpike(
+    Canvas canvas, Offset top, double len, Color color, bool awned) {
+  canvas.drawOval(
+    Rect.fromCenter(
+      center: Offset(top.dx, top.dy - len * 0.45),
+      width: len * 0.38,
+      height: len * 0.95,
+    ),
+    Paint()..color = color,
+  );
+  if (awned) {
+    final awn = Paint()
+      ..color = color.withValues(alpha: 0.85)
+      ..strokeWidth = 0.9;
+    for (final dx in [-0.18, -0.06, 0.06, 0.18]) {
+      canvas.drawLine(
+        Offset(top.dx + len * dx, top.dy - len * 0.85),
+        Offset(top.dx + len * dx * 2.6, top.dy - len * 1.60),
+        awn,
+      );
+    }
+  }
+}
+
+/// 水稻：多分蘖、窄叶、抽穗后稻穗下垂
+void _paintRice(
+    Canvas canvas, Offset base, double unit, int stage, double sway) {
+  final gold = stage >= 7;
+  final leaf = gold ? const Color(0xFFC9A94F) : const Color(0xFF4F9E48);
+  final leaf2 = gold ? const Color(0xFFD8BE70) : const Color(0xFF73C061);
+  canvas.save();
+  canvas.translate(base.dx, base.dy);
+  canvas.rotate(sway);
+  if (stage <= 0) {
+    _paintSeed(canvas, Offset.zero, unit, const Color(0xFFC9A227));
+  } else {
+    double h;
+    if (stage == 1) {
+      h = unit * 0.10;
+    } else if (stage == 2) {
+      h = unit * 0.22;
+    } else if (stage == 3) {
+      h = unit * 0.34;
+    } else if (stage == 4) {
+      h = unit * 0.50;
+    } else if (stage == 5) {
+      h = unit * 0.64;
+    } else if (stage == 6) {
+      h = unit * 0.78;
+    } else {
+      h = unit * 0.86;
+    }
+    final tillers = stage <= 2 ? 1 : (stage == 3 ? 3 : 5);
+    for (var i = 0; i < tillers; i++) {
+      final dx = (i - (tillers - 1) / 2) * unit * 0.05;
+      final hh = h * (i == tillers ~/ 2 ? 1.0 : 0.86);
+      _paintBlade(
+          canvas, Offset(dx, 0), hh, (i.isEven ? -1 : 1) * 0.24, leaf);
+      _paintBlade(canvas, Offset(dx + unit * 0.01, 0), hh * 0.92,
+          (i.isEven ? 1 : -1) * 0.30, leaf2);
+      if (stage >= 4) {
+        _paintRicePanicle(canvas, Offset(dx, -hh),
+            unit * (stage >= 6 ? 0.17 : 0.11), gold ? leaf : leaf2, stage >= 5);
+      }
+    }
+  }
+  canvas.restore();
+}
+
+/// 小麦：直立分蘖、窄叶，抽穗后立穗带芒
+void _paintWheat(
+    Canvas canvas, Offset base, double unit, int stage, double sway) {
+  final gold = stage >= 7;
+  final leaf = gold ? const Color(0xFFC7A94F) : const Color(0xFF5A9E4B);
+  final leaf2 = gold ? const Color(0xFFD9C078) : const Color(0xFF7BB863);
+  canvas.save();
+  canvas.translate(base.dx, base.dy);
+  canvas.rotate(sway);
+  if (stage <= 0) {
+    _paintSeed(canvas, Offset.zero, unit, const Color(0xFFB98A3C));
+  } else {
+    double h;
+    if (stage == 1) {
+      h = unit * 0.11;
+    } else if (stage == 2) {
+      h = unit * 0.24;
+    } else if (stage == 3) {
+      h = unit * 0.38;
+    } else if (stage == 4) {
+      h = unit * 0.58;
+    } else if (stage == 5) {
+      h = unit * 0.70;
+    } else if (stage == 6) {
+      h = unit * 0.82;
+    } else {
+      h = unit * 0.90;
+    }
+    final tillers = stage <= 2 ? 1 : (stage == 3 ? 3 : 4);
+    for (var i = 0; i < tillers; i++) {
+      final dx = (i - (tillers - 1) / 2) * unit * 0.045;
+      final hh = h * (i == tillers ~/ 2 ? 1.0 : 0.88);
+      _paintBlade(canvas, Offset(dx, 0), hh, (i.isEven ? -1 : 1) * 0.14, leaf);
+      _paintBlade(canvas, Offset(dx + unit * 0.01, 0), hh * 0.95,
+          (i.isEven ? 1 : -1) * 0.18, leaf2);
+      if (stage >= 4) {
+        _paintWheatSpike(canvas, Offset(dx, -hh),
+            unit * (stage >= 6 ? 0.15 : 0.10), gold ? leaf : leaf2, stage >= 5);
+      }
+    }
+  }
+  canvas.restore();
+}
+
+/// 玉米：单根粗壮茎、宽长带状叶，抽雄后顶生雄穗，灌浆后带雌穗
+void _paintCorn(
+    Canvas canvas, Offset base, double unit, int stage, double sway) {
+  final gold = stage >= 7;
+  final leaf = gold ? const Color(0xFFBFA255) : const Color(0xFF4E9B45);
+  final leaf2 = gold ? const Color(0xFFD3B96C) : const Color(0xFF69B455);
+  canvas.save();
+  canvas.translate(base.dx, base.dy);
+  canvas.rotate(sway);
+  if (stage <= 0) {
+    _paintSeed(canvas, Offset.zero, unit, const Color(0xFFD9B24C));
+  } else {
+    double h;
+    if (stage == 1) {
+      h = unit * 0.14;
+    } else if (stage == 2) {
+      h = unit * 0.30;
+    } else if (stage == 3) {
+      h = unit * 0.48;
+    } else if (stage == 4) {
+      h = unit * 0.72;
+    } else if (stage == 5) {
+      h = unit * 0.86;
+    } else if (stage == 6) {
+      h = unit * 0.94;
+    } else {
+      h = unit * 0.98;
+    }
+    // 粗茎
+    canvas.drawLine(
+      Offset.zero,
+      Offset(0, -h),
+      Paint()
+        ..color = gold ? const Color(0xFFA8894A) : const Color(0xFF4C8F3E)
+        ..strokeWidth = 3.6
+        ..strokeCap = StrokeCap.round,
+    );
+    // 交替伸出的长带状叶
+    final leafCount = stage <= 1 ? 2 : (stage == 2 ? 3 : 5);
+    for (var i = 0; i < leafCount; i++) {
+      final y = -h * (0.22 + i * 0.14);
+      final side = i.isEven ? -1.0 : 1.0;
+      final len = unit * (0.22 + 0.04 * i) * (0.75 + 0.25 * (i / leafCount));
+      canvas.drawPath(
+        Path()
+          ..moveTo(0, y)
+          ..quadraticBezierTo(
+              side * len * 0.55, y - len * 0.10, side * len, y - len * 0.34),
+        Paint()
+          ..color = i.isEven ? leaf : leaf2
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 3.2
+          ..strokeCap = StrokeCap.round,
+      );
+    }
+    // 抽雄：顶部雄穗
+    if (stage >= 4) {
+      final tassel = Paint()
+        ..color = gold ? const Color(0xFFC8A75C) : const Color(0xFFC9C56B)
+        ..strokeWidth = 1.2
+        ..strokeCap = StrokeCap.round;
+      for (final dx in [-0.05, 0.0, 0.05]) {
+        canvas.drawLine(
+          Offset(0, -h),
+          Offset(unit * dx * 2.0, -h - unit * (stage >= 5 ? 0.12 : 0.07)),
+          tassel,
+        );
+      }
+    }
+    // 灌浆：雌穗 + 花丝
+    if (stage >= 6) {
+      final cobCenter = Offset(unit * 0.06, -h * 0.52);
+      canvas.drawOval(
+        Rect.fromCenter(
+          center: cobCenter,
+          width: unit * 0.085,
+          height: unit * 0.22,
+        ),
+        Paint()..color = gold ? const Color(0xFFD9BA62) : const Color(0xFFE5D98F),
+      );
+      final silk = Paint()
+        ..color = gold ? const Color(0xFF9C7B3C) : const Color(0xFFC9A26B)
+        ..strokeWidth = 1.0;
+      for (final k in [-0.02, 0.0, 0.02]) {
+        canvas.drawPath(
+          Path()
+            ..moveTo(cobCenter.dx + unit * k, cobCenter.dy - unit * 0.11)
+            ..quadraticBezierTo(cobCenter.dx + unit * (k + 0.03),
+                cobCenter.dy - unit * 0.18, cobCenter.dx + unit * (k + 0.05),
+                cobCenter.dy - unit * 0.20),
+          silk,
+        );
+      }
+    }
+  }
+  canvas.restore();
+}
+
+/// 大豆：矮丛生、三出复叶、短荚，成熟转黄褐
+void _paintSoybean(
+    Canvas canvas, Offset base, double unit, int stage, double sway) {
+  final gold = stage >= 7;
+  final leaf = gold ? const Color(0xFFB99A4E) : const Color(0xFF4C9445);
+  final leaf2 = gold ? const Color(0xFFCCB063) : const Color(0xFF6DAF52);
+  canvas.save();
+  canvas.translate(base.dx, base.dy);
+  canvas.rotate(sway);
+  if (stage <= 0) {
+    _paintSeed(canvas, Offset.zero, unit, const Color(0xFFC4B26A));
+  } else {
+    double h;
+    if (stage == 1) {
+      h = unit * 0.10;
+    } else if (stage == 2) {
+      h = unit * 0.20;
+    } else if (stage == 3) {
+      h = unit * 0.30;
+    } else if (stage == 5) {
+      h = unit * 0.42;
+    } else if (stage == 6) {
+      h = unit * 0.46;
+    } else {
+      h = unit * 0.48;
+    }
+    // 主茎
+    canvas.drawLine(
+      Offset.zero,
+      Offset(0, -h),
+      Paint()
+        ..color = gold ? const Color(0xFF9C8244) : const Color(0xFF518C3D)
+        ..strokeWidth = 2.4
+        ..strokeCap = StrokeCap.round,
+    );
+    // 三出复叶：每节三片小叶
+    final nodes = stage <= 1 ? 1 : (stage == 2 ? 2 : 3);
+    for (var node = 0; node < nodes; node++) {
+      final y = -h * (0.34 + node * 0.22);
+      for (final a in [-0.85, 0.0, 0.85]) {
+        _paintLeaf(
+            canvas,
+            Offset(0, y),
+            a,
+            unit * 0.11,
+            a == 0 ? leaf2 : leaf);
+      }
+      if (stage >= 5) {
+        final flower = Paint()
+          ..color = gold ? const Color(0xFFD6C27A) : const Color(0xFFB49BD6);
+        for (final dx in [-0.03, 0.03]) {
+          canvas.drawCircle(Offset(unit * dx, y - unit * 0.06), 1.5, flower);
+        }
+      }
+    }
+    // 结荚：沿茎簇生短荚
+    if (stage >= 6) {
+      final podColor =
+          gold ? const Color(0xFFB3924F) : const Color(0xFF8BBE5A);
+      _paintPod(canvas, Offset(-unit * 0.03, -h * 0.58), -0.5, unit * 0.12, podColor);
+      _paintPod(canvas, Offset(unit * 0.03, -h * 0.42), 0.5, unit * 0.12, podColor);
+      _paintPod(canvas, Offset(-unit * 0.02, -h * 0.30), -0.4, unit * 0.10, podColor);
+    }
+  }
+  canvas.restore();
+}
+
+/// 圆阔叶（小白菜等叶菜）
+void _paintRoundLeaf(
+    Canvas canvas, Offset base, double angle, double length, Color color) {
+  canvas.save();
+  canvas.translate(base.dx, base.dy);
+  canvas.rotate(angle);
+  final w = length * 0.62;
+  final path = Path()
+    ..moveTo(0, 0)
+    ..cubicTo(-w, -length * 0.32, -w * 0.66, -length * 0.94, 0, -length)
+    ..cubicTo(w * 0.66, -length * 0.94, w, -length * 0.32, 0, 0)
+    ..close();
+  canvas.drawPath(path, Paint()..color = color);
+  canvas.restore();
+}
+
+/// 小白菜：贴地莲座叶丛，无高茎；成熟叶球紧凑
+void _paintPakchoi(
+    Canvas canvas, Offset base, double unit, int stage, double sway) {
+  final dark = const Color(0xFF3F8B3C);
+  final mid = const Color(0xFF57A34A);
+  final light = const Color(0xFF7CBF63);
+  canvas.save();
+  canvas.translate(base.dx, base.dy);
+  canvas.rotate(sway * 0.5);
+  if (stage <= 0) {
+    _paintSeed(canvas, Offset.zero, unit, const Color(0xFF9C7B3C));
+  } else if (stage <= 2) {
+    final leaves = stage == 1 ? 3 : 5;
+    final len = unit * (stage == 1 ? 0.16 : 0.22);
+    for (var i = 0; i < leaves; i++) {
+      final angle = -1.1 + i * (2.2 / (leaves - 1));
+      _paintRoundLeaf(canvas, Offset.zero, angle, len, i.isEven ? mid : light);
+    }
+  } else {
+    // 莲座 / 成熟：外叶舒展，中心收紧
+    final leaves = stage >= 7 ? 9 : 7;
+    final len = unit * (stage >= 7 ? 0.34 : 0.30);
+    for (var i = 0; i < leaves; i++) {
+      final angle = -1.35 + i * (2.7 / (leaves - 1));
+      final l = len * (0.80 + 0.20 * (1 - (angle.abs() / 1.35)));
+      _paintRoundLeaf(
+          canvas, Offset.zero, angle, l, i.isEven ? dark : mid);
+    }
+    if (stage >= 7) {
+      // 叶球中心
+      canvas.drawOval(
+        Rect.fromCenter(
+            center: Offset(0, -unit * 0.10),
+            width: unit * 0.14,
+            height: unit * 0.18),
+        Paint()..color = const Color(0xFFA8D07E),
+      );
+    }
+    // 若出现抽薹/开花，补一根短花茎
+    if (stage == 4 || stage == 5) {
+      canvas.drawLine(
+        Offset.zero,
+        Offset(0, -unit * 0.34),
+        Paint()
+          ..color = const Color(0xFF6FAF55)
+          ..strokeWidth = 1.6,
+      );
+      if (stage == 5) {
+        _paintFlower(canvas, Offset(0, -unit * 0.36), unit * 0.035);
+      }
+    }
+  }
+  canvas.restore();
+}
+
+/// 五瓣小花（马铃薯 / 花生 / 棉花等），花瓣与花心配色可指定
+void _paintBloom(
+    Canvas canvas, Offset center, double radius, Color petal, Color core) {
+  canvas.save();
+  canvas.translate(center.dx, center.dy);
+  final paint = Paint()..color = petal;
+  for (var i = 0; i < 5; i++) {
+    final angle = i * 72 * math.pi / 180;
+    canvas.drawCircle(
+      Offset(math.sin(angle) * radius, -math.cos(angle) * radius),
+      radius * 0.62,
+      paint,
+    );
+  }
+  canvas.drawCircle(Offset.zero, radius * 0.4, Paint()..color = core);
+  canvas.restore();
+}
+
+/// 马铃薯：低矮丛生羽状复叶，现蕾开花在顶部，结薯期基部露出薯块
+void _paintPotato(
+    Canvas canvas, Offset base, double unit, int stage, double sway) {
+  final gold = stage >= 7;
+  final leaf = gold ? const Color(0xFFBFA455) : const Color(0xFF4C9445);
+  final leaf2 = gold ? const Color(0xFFD2BA6C) : const Color(0xFF6FB055);
+  canvas.save();
+  canvas.translate(base.dx, base.dy);
+  canvas.rotate(sway * 0.7);
+  if (stage <= 0) {
+    _paintSeed(canvas, Offset.zero, unit, const Color(0xFFD9C08A));
+  } else {
+    final h = stage == 1
+        ? unit * 0.08
+        : stage == 2
+            ? unit * 0.17
+            : stage == 3
+                ? unit * 0.25
+                : stage == 4
+                    ? unit * 0.31
+                    : stage == 5
+                        ? unit * 0.34
+                        : stage == 6
+                            ? unit * 0.31
+                            : unit * 0.25;
+    canvas.drawLine(
+      Offset.zero,
+      Offset(0, -h),
+      Paint()
+        ..color = gold ? const Color(0xFF9A8244) : const Color(0xFF4F8D3D)
+        ..strokeWidth = 2.2
+        ..strokeCap = StrokeCap.round,
+    );
+    final nodes = stage <= 1 ? 1 : (stage == 2 ? 2 : 3);
+    for (var node = 0; node < nodes; node++) {
+      final y = -h * (0.28 + node * 0.27);
+      for (final side in const [-1.0, 1.0]) {
+        // 每侧 3 片小叶组成羽状复叶
+        for (var k = 0; k < 3; k++) {
+          _paintLeaf(
+            canvas,
+            Offset(unit * side * 0.02, y + unit * 0.025 * k),
+            side * (1.0 + k * 0.16),
+            unit * (0.115 - k * 0.02),
+            k.isEven ? leaf : leaf2,
+          );
+        }
+      }
+    }
+    if (stage >= 4 && stage <= 5) {
+      // 现蕾 / 开花：顶部聚伞花序（白紫色）
+      canvas.drawLine(
+        Offset(0, -h),
+        Offset(0, -h - unit * 0.09),
+        Paint()
+          ..color = gold ? const Color(0xFF9A8244) : const Color(0xFF5C9E48)
+          ..strokeWidth = 1.3,
+      );
+      _paintBloom(canvas, Offset(-unit * 0.04, -h - unit * 0.10), unit * 0.032,
+          const Color(0xFFF3EDF8), const Color(0xFFD9B44A));
+      _paintBloom(canvas, Offset(unit * 0.035, -h - unit * 0.12), unit * 0.03,
+          const Color(0xFFE8DCF2), const Color(0xFFD9B44A));
+    }
+    if (stage >= 6) {
+      // 结薯：基部壅土开裂，露出薯块
+      final tuber = Paint()
+        ..color =
+            stage >= 7 ? const Color(0xFFC9A96B) : const Color(0xFFDCC08A);
+      for (final dx in const [-0.11, 0.0, 0.11]) {
+        canvas.drawOval(
+          Rect.fromCenter(
+            center: Offset(unit * dx, unit * 0.02),
+            width: unit * 0.17,
+            height: unit * 0.09,
+          ),
+          tuber,
+        );
+      }
+    }
+  }
+  canvas.restore();
+}
+
+/// 花生：匍匐矮丛羽状复叶，花后花针入土（下针），基部结荚
+void _paintPeanut(
+    Canvas canvas, Offset base, double unit, int stage, double sway) {
+  final gold = stage >= 7;
+  final leaf = gold ? const Color(0xFFB99A4E) : const Color(0xFF4C9445);
+  final leaf2 = gold ? const Color(0xFFCCB063) : const Color(0xFF6DAF52);
+  canvas.save();
+  canvas.translate(base.dx, base.dy);
+  canvas.rotate(sway * 0.8);
+  if (stage <= 0) {
+    _paintSeed(canvas, Offset.zero, unit, const Color(0xFFD8B08A));
+  } else {
+    final h = stage == 1
+        ? unit * 0.07
+        : stage == 2
+            ? unit * 0.14
+            : stage == 3
+                ? unit * 0.21
+                : stage == 4
+                    ? unit * 0.27
+                    : stage == 5
+                        ? unit * 0.29
+                        : stage == 6
+                            ? unit * 0.28
+                            : unit * 0.24;
+    canvas.drawLine(
+      Offset.zero,
+      Offset(0, -h),
+      Paint()
+        ..color = gold ? const Color(0xFF9A8244) : const Color(0xFF518C3D)
+        ..strokeWidth = 2.0
+        ..strokeCap = StrokeCap.round,
+    );
+    final nodes = stage <= 1 ? 1 : (stage == 2 ? 2 : 3);
+    for (var node = 0; node < nodes; node++) {
+      final y = -h * (0.34 + node * 0.27);
+      for (final side in const [-1.0, 1.0]) {
+        // 羽状复叶：两对小圆叶
+        for (var k = 0; k < 2; k++) {
+          _paintRoundLeaf(
+            canvas,
+            Offset(unit * side * 0.02, y + unit * 0.02 * k),
+            side * (1.05 - k * 0.1),
+            unit * (0.095 - k * 0.015),
+            k.isEven ? leaf : leaf2,
+          );
+        }
+      }
+      // 花：叶腋处黄色小花
+      if (stage == 4 || stage == 5) {
+        _paintBloom(canvas, Offset(-unit * 0.05, y - unit * 0.01), unit * 0.028,
+            const Color(0xFFF5C842), const Color(0xFFE59A2F));
+        _paintBloom(canvas, Offset(unit * 0.05, y + unit * 0.02), unit * 0.026,
+            const Color(0xFFF5C842), const Color(0xFFE59A2F));
+      }
+    }
+    // 下针：花针向下伸长入土，末端子房膨大
+    if (stage == 5 || stage == 6) {
+      final peg = Paint()
+        ..color = gold ? const Color(0xFF9A8244) : const Color(0xFF6FA34E)
+        ..strokeWidth = 1.1
+        ..strokeCap = StrokeCap.round;
+      for (final item in const [
+        [-0.09, 0.55],
+        [0.08, 0.62],
+      ]) {
+        final x = unit * item[0];
+        final from = Offset(x, -h * item[1]);
+        canvas.drawPath(
+          Path()
+            ..moveTo(from.dx, from.dy)
+            ..quadraticBezierTo(x * 1.4, -h * 0.2, x * 1.7, unit * 0.03),
+          peg,
+        );
+        canvas.drawOval(
+          Rect.fromCenter(
+            center: Offset(x * 1.7, unit * 0.03),
+            width: unit * 0.035,
+            height: unit * 0.05,
+          ),
+          Paint()
+            ..color =
+                gold ? const Color(0xFFB3924F) : const Color(0xFFB7CE7E),
+        );
+      }
+    }
+    // 结荚 / 饱果：基部荚果
+    if (stage >= 6) {
+      final podColor =
+          stage >= 7 ? const Color(0xFFB3924F) : const Color(0xFFB7CE7E);
+      _paintPod(canvas, Offset(-unit * 0.13, unit * 0.035), -1.2, unit * 0.11,
+          podColor);
+      _paintPod(canvas, Offset(unit * 0.12, unit * 0.03), 1.2, unit * 0.10,
+          podColor);
+    }
+  }
+  canvas.restore();
+}
+
+/// 棉花：直立茎 + 掌状裂叶，现蕾、开花，结铃后吐絮为白色棉絮
+void _paintCotton(
+    Canvas canvas, Offset base, double unit, int stage, double sway) {
+  final picked = stage >= 7;
+  final leaf = picked ? const Color(0xFFA88E4C) : const Color(0xFF438C3C);
+  final leaf2 = picked ? const Color(0xFFBFA45E) : const Color(0xFF5FA84F);
+  final stemColor =
+      picked ? const Color(0xFF8F7440) : const Color(0xFF4B7F38);
+  canvas.save();
+  canvas.translate(base.dx, base.dy);
+  canvas.rotate(sway * 0.8);
+  if (stage <= 0) {
+    _paintSeed(canvas, Offset.zero, unit, const Color(0xFF4A3A2A));
+  } else {
+    final h = stage == 1
+        ? unit * 0.08
+        : stage == 2
+            ? unit * 0.16
+            : stage == 3
+                ? unit * 0.28
+                : stage == 4
+                    ? unit * 0.40
+                    : stage == 5
+                        ? unit * 0.55
+                        : unit * 0.64;
+    canvas.drawLine(
+      Offset.zero,
+      Offset(0, -h),
+      Paint()
+        ..color = stemColor
+        ..strokeWidth = 2.8
+        ..strokeCap = StrokeCap.round,
+    );
+    // 掌状裂叶 + 果枝上的蕾 / 花 / 铃 / 絮
+    final leafNodes = stage <= 2 ? 1 : (stage == 3 ? 2 : 3);
+    for (var node = 0; node < leafNodes; node++) {
+      final y = -h * (0.25 + node * 0.24);
+      for (final a in const [-0.85, 0.0, 0.85]) {
+        _paintRoundLeaf(
+          canvas,
+          Offset(0, y),
+          a,
+          unit * (a == 0 ? 0.16 : 0.13),
+          a == 0 ? leaf2 : leaf,
+        );
+      }
+      if (stage >= 4) {
+        final branchY = y - unit * 0.05;
+        final bx = unit * (node.isEven ? 0.16 : -0.16);
+        canvas.drawLine(
+          Offset(0, y),
+          Offset(bx, branchY),
+          Paint()
+            ..color = stemColor
+            ..strokeWidth = 1.4,
+        );
+        if (stage == 4) {
+          // 蕾
+          canvas.drawOval(
+            Rect.fromCenter(
+                center: Offset(bx, branchY - unit * 0.005),
+                width: unit * 0.045,
+                height: unit * 0.06),
+            Paint()..color = const Color(0xFF9BC46B),
+          );
+        } else if (stage == 5) {
+          // 花：乳白花瓣 + 红褐花心
+          _paintBloom(canvas, Offset(bx, branchY), unit * 0.036,
+              const Color(0xFFF6EDC8), const Color(0xFFB5543B));
+        } else if (stage == 6) {
+          // 青铃
+          canvas.drawCircle(Offset(bx, branchY), unit * 0.045,
+              Paint()..color = const Color(0xFF7FAE57));
+          canvas.drawCircle(Offset(bx, branchY - unit * 0.01),
+              unit * 0.018, Paint()..color = const Color(0xFF5E8F42));
+        } else {
+          // 吐絮：裂开的棉桃 + 白色棉絮
+          canvas.drawCircle(Offset(bx, branchY), unit * 0.042,
+              Paint()..color = const Color(0xFF8C6E45));
+          final cotton = Paint()..color = const Color(0xFFFBF8F2);
+          canvas.drawCircle(Offset(bx - unit * 0.02, branchY - unit * 0.01),
+              unit * 0.028, cotton);
+          canvas.drawCircle(
+              Offset(bx + unit * 0.022, branchY), unit * 0.026, cotton);
+          canvas.drawCircle(Offset(bx, branchY - unit * 0.032),
+              unit * 0.024, cotton);
+        }
+      }
+    }
+    // 主茎顶部蕾铃
+    if (stage >= 4) {
+      final tx = unit * (stage.isEven ? -0.1 : 0.1);
+      final ty = -h - unit * 0.06;
+      canvas.drawLine(
+        Offset(0, -h),
+        Offset(tx, ty),
+        Paint()
+          ..color = stemColor
+          ..strokeWidth = 1.2,
+      );
+      if (stage == 4) {
+        canvas.drawOval(
+          Rect.fromCenter(
+              center: Offset(tx, ty), width: unit * 0.04, height: unit * 0.055),
+          Paint()..color = const Color(0xFF9BC46B),
+        );
+      } else if (stage == 5) {
+        _paintBloom(canvas, Offset(tx, ty), unit * 0.034,
+            const Color(0xFFF6EDC8), const Color(0xFFB5543B));
+      } else if (stage == 6) {
+        canvas.drawCircle(
+            Offset(tx, ty), unit * 0.042, Paint()..color = const Color(0xFF7FAE57));
+      } else {
+        final cotton = Paint()..color = const Color(0xFFFBF8F2);
+        canvas.drawCircle(
+            Offset(tx, ty), unit * 0.038, Paint()..color = const Color(0xFF8C6E45));
+        canvas.drawCircle(
+            Offset(tx - unit * 0.012, ty - unit * 0.012),
+            unit * 0.024,
+            cotton);
+        canvas.drawCircle(Offset(tx + unit * 0.014, ty + unit * 0.005),
+            unit * 0.022, cotton);
+      }
+    }
+  }
+  canvas.restore();
+}
+
+/// 高粱：粗壮直茎、长披叶，抽穗后顶生穗，灌浆后穗转红褐
+void _paintSorghum(
+    Canvas canvas, Offset base, double unit, int stage, double sway) {
+  final gold = stage >= 7;
+  final leaf = gold ? const Color(0xFFB6934A) : const Color(0xFF4E9B45);
+  final leaf2 = gold ? const Color(0xFFC7A75C) : const Color(0xFF6BB254);
+  canvas.save();
+  canvas.translate(base.dx, base.dy);
+  canvas.rotate(sway);
+  if (stage <= 0) {
+    _paintSeed(canvas, Offset.zero, unit, const Color(0xFFB9713C));
+  } else {
+    final h = stage == 1
+        ? unit * 0.12
+        : stage == 2
+            ? unit * 0.26
+            : stage == 3
+                ? unit * 0.40
+                : stage == 4
+                    ? unit * 0.62
+                    : stage == 5
+                        ? unit * 0.74
+                        : stage == 6
+                            ? unit * 0.82
+                            : unit * 0.86;
+    canvas.drawLine(
+      Offset.zero,
+      Offset(0, -h),
+      Paint()
+        ..color = gold ? const Color(0xFFA8894A) : const Color(0xFF55913F)
+        ..strokeWidth = 3.0
+        ..strokeCap = StrokeCap.round,
+    );
+    final leafCount = stage <= 1 ? 2 : (stage == 2 ? 3 : 5);
+    for (var i = 0; i < leafCount; i++) {
+      final y = -h * (0.20 + i * 0.13);
+      final side = i.isEven ? -1.0 : 1.0;
+      final len = unit * (0.20 + 0.035 * i);
+      canvas.drawPath(
+        Path()
+          ..moveTo(0, y)
+          ..quadraticBezierTo(
+              side * len * 0.55, y - len * 0.08, side * len, y - len * 0.30),
+        Paint()
+          ..color = i.isEven ? leaf : leaf2
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2.8
+          ..strokeCap = StrokeCap.round,
+      );
+    }
+    if (stage >= 4) {
+      // 穗：抽穗期直立青穗，灌浆后转红褐
+      final headColor = stage == 4
+          ? const Color(0xFF9BBF62)
+          : stage == 5
+              ? const Color(0xFFC98B4E)
+              : stage == 6
+                  ? const Color(0xFFB06A3B)
+                  : const Color(0xFF8E4A2A);
+      final headH = unit * (stage >= 6 ? 0.20 : 0.15);
+      final headW = unit * 0.075;
+      final center = Offset(unit * 0.01, -h - headH * 0.45);
+      canvas.drawOval(
+        Rect.fromCenter(center: center, width: headW, height: headH),
+        Paint()..color = headColor,
+      );
+      final grain = Paint()..color = headColor.withValues(alpha: 0.65);
+      for (var k = 0; k < 4; k++) {
+        final yy = center.dy - headH * 0.30 + headH * 0.20 * k;
+        canvas.drawCircle(
+            Offset(center.dx - headW * 0.22, yy), unit * 0.012, grain);
+        canvas.drawCircle(
+            Offset(center.dx + headW * 0.22, yy), unit * 0.012, grain);
+      }
+    }
+  }
+  canvas.restore();
+}
+
+/// 谷子：细秆窄叶，抽穗后顶生弯曲谷穗，成熟金黄低垂
+void _paintMillet(
+    Canvas canvas, Offset base, double unit, int stage, double sway) {
+  final gold = stage >= 7;
+  final leaf = gold ? const Color(0xFFC2A33B) : const Color(0xFF5AA04A);
+  final leaf2 = gold ? const Color(0xFFD6B95C) : const Color(0xFF7BBA60);
+  canvas.save();
+  canvas.translate(base.dx, base.dy);
+  canvas.rotate(sway);
+  if (stage <= 0) {
+    _paintSeed(canvas, Offset.zero, unit, const Color(0xFFD9B44A));
+  } else {
+    final h = stage == 1
+        ? unit * 0.09
+        : stage == 2
+            ? unit * 0.20
+            : stage == 3
+                ? unit * 0.32
+                : stage == 4
+                    ? unit * 0.46
+                    : stage == 5
+                        ? unit * 0.54
+                        : stage == 6
+                            ? unit * 0.60
+                            : unit * 0.62;
+    final tillers = stage <= 2 ? 1 : (stage == 3 ? 2 : 3);
+    for (var i = 0; i < tillers; i++) {
+      final dx = (i - (tillers - 1) / 2) * unit * 0.10;
+      final hh = h * (i == tillers ~/ 2 ? 1.0 : 0.86);
+      _paintBlade(canvas, Offset(dx, 0), hh, (i.isEven ? -1 : 1) * 0.22, leaf);
+      _paintBlade(canvas, Offset(dx + unit * 0.01, 0), hh * 0.9,
+          (i.isEven ? 1 : -1) * 0.28, leaf2);
+      if (stage >= 4) {
+        // 谷穗：粗棒状，弯曲下垂
+        final top = Offset(dx + unit * 0.015, -hh);
+        final headColor = stage == 4
+            ? const Color(0xFF9BBF62)
+            : stage == 5
+                ? const Color(0xFFC9A94F)
+                : stage == 6
+                    ? const Color(0xFFC7A33E)
+                    : const Color(0xFFB08F2F);
+        final len = unit * (stage >= 6 ? 0.16 : 0.11);
+        final p1 = Offset(top.dx + len * 0.55, top.dy - len * 0.35);
+        final p2 = Offset(top.dx + len * 0.85, top.dy + len * 0.18);
+        canvas.drawPath(
+          Path()
+            ..moveTo(top.dx, top.dy)
+            ..quadraticBezierTo(p1.dx, p1.dy, p2.dx, p2.dy),
+          Paint()
+            ..color = headColor
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 1.6
+            ..strokeCap = StrokeCap.round,
+        );
+        final n = stage >= 6 ? 7 : 5;
+        for (var k = 0; k < n; k++) {
+          final pt = _quadPoint(top, p1, p2, (k + 1) / (n + 1));
+          canvas.drawOval(
+            Rect.fromCenter(
+                center: pt, width: len * 0.26, height: len * 0.34),
+            Paint()..color = headColor,
+          );
+        }
+      }
+    }
+  }
+  canvas.restore();
+}
+
+/// 甘蔗：多根带节蔗茎 + 长披叶，伸长期迅速拔高，成熟茎色加深
+void _paintSugarcane(
+    Canvas canvas, Offset base, double unit, int stage, double sway) {
+  final ripe = stage >= 7;
+  final stalk = ripe ? const Color(0xFF8F6F3A) : const Color(0xFF6FA24B);
+  final stalk2 = ripe ? const Color(0xFFA5813F) : const Color(0xFF87B85C);
+  final leaf = ripe ? const Color(0xFFA99144) : const Color(0xFF4E9B45);
+  final leaf2 = ripe ? const Color(0xFFC0A858) : const Color(0xFF6FB255);
+  canvas.save();
+  canvas.translate(base.dx, base.dy);
+  canvas.rotate(sway * 0.5);
+  if (stage <= 0) {
+    // 下种：蔗种段横卧土中，芽眼萌动
+    canvas.drawOval(
+      Rect.fromCenter(
+          center: Offset(0, -2), width: unit * 0.20, height: unit * 0.05),
+      Paint()..color = const Color(0xFF9C7B3C),
+    );
+    final bud = Paint()..color = const Color(0xFF6FA24B);
+    canvas.drawCircle(Offset(-unit * 0.05, -2), 1.4, bud);
+    canvas.drawCircle(Offset(unit * 0.05, -2), 1.4, bud);
+  } else {
+    final h = stage == 1
+        ? unit * 0.08
+        : stage == 2
+            ? unit * 0.16
+            : stage == 3
+                ? unit * 0.30
+                : stage == 4
+                    ? unit * 0.58
+                    : stage == 5
+                        ? unit * 0.80
+                        : unit * 0.92;
+    final canes = stage <= 2 ? 1 : (stage == 3 ? 2 : 3);
+    final nodePaint = Paint()
+      ..color = ripe ? const Color(0xFF6E5227) : const Color(0xFF55853A)
+      ..strokeWidth = 1.2;
+    for (var i = 0; i < canes; i++) {
+      final dx = (i - (canes - 1) / 2) * unit * 0.09;
+      final hh = h * (i == canes ~/ 2 ? 1.0 : 0.88);
+      final lean = (i - (canes - 1) / 2) * 0.05;
+      // 蔗茎：略带倾斜的粗茎
+      canvas.drawLine(
+        Offset(dx, 0),
+        Offset(dx + hh * lean, -hh),
+        Paint()
+          ..color = i.isEven ? stalk : stalk2
+          ..strokeWidth = 4.2
+          ..strokeCap = StrokeCap.round,
+      );
+      // 节
+      for (var y = -hh * 0.18; y > -hh; y -= hh * 0.20) {
+        final x = dx + (-y) * lean;
+        canvas.drawLine(
+            Offset(x - unit * 0.02, y), Offset(x + unit * 0.02, y), nodePaint);
+      }
+      // 长披叶：从节位向两侧甩出后下垂
+      final leafCount = stage <= 2 ? 2 : 3;
+      for (var k = 0; k < leafCount; k++) {
+        final side = k.isEven ? -1.0 : 1.0;
+        final y = -hh * (0.55 + k * 0.16);
+        final x = dx + (-y) * lean;
+        final len = unit * (0.22 + 0.03 * k);
+        canvas.drawPath(
+          Path()
+            ..moveTo(x, y)
+            ..quadraticBezierTo(x + side * len * 0.45, y - len * 0.35,
+                x + side * len, y + len * 0.12),
+          Paint()
+            ..color = k.isEven ? leaf : leaf2
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 2.4
+            ..strokeCap = StrokeCap.round,
+        );
+      }
+    }
+  }
   canvas.restore();
 }

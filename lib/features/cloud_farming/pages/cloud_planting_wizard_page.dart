@@ -43,6 +43,9 @@ class _CloudPlantingWizardPageState
     _pinned = widget.initialPlotId != null;
     _sow = _dateOnly(DateTime.now());
     final c = ref.read(cloudFarmProvider);
+    // 默认选中当前气候区的主栽作物，作物列表与默认值随地区变化
+    final zone = CloudSeed.zoneFor(c.location);
+    if (zone.primary.isNotEmpty) _cropId = zone.primary.first;
     final empty = c.plots.where((p) => p.cropId == null).toList();
     _plotId = widget.initialPlotId ??
         (empty.isNotEmpty
@@ -67,14 +70,19 @@ class _CloudPlantingWizardPageState
 
   CropInfo get _crop => CloudSeed.crops[_cropId]!;
 
-  PlantingPlan _plan() => CloudEngine.inferPlan(
-        crop: _crop,
-        plot: ref.read(cloudFarmProvider).plotById(_plotId),
-        soil: _soil,
-        irrigation: _irrigation,
-        sow: _sow,
-        fertAge: _fertAge,
-      );
+  PlantingPlan _plan() {
+    final c = ref.read(cloudFarmProvider);
+    final zone = CloudSeed.zoneFor(c.location);
+    return CloudEngine.inferPlan(
+      crop: _crop,
+      plot: c.plotById(_plotId),
+      soil: _soil,
+      irrigation: _irrigation,
+      sow: _sow,
+      fertAge: _fertAge,
+      baseScore: CloudSeed.scoreOf(_cropId, zone),
+    );
+  }
 
   bool get _dateValid => !_sow.isAfter(_today);
 
@@ -295,9 +303,10 @@ class _CloudPlantingWizardPageState
     );
   }
 
-  /// 定位 + 气候卡（地名取实时定位）
+  /// 定位 + 气候卡（地名取实时定位，气候值取所在气候区）
   Widget _climateCard(CloudLocation loc) {
-    final cl = CloudSeed.region.climate;
+    final zone = CloudSeed.zoneFor(loc);
+    final cl = zone.climate;
     final name = loc.name.trim().isEmpty ? CloudSeed.region.short : loc.name.trim();
     final accuracy = loc.accuracy;
     final accuracyText = (accuracy == null || accuracy <= 0)
@@ -325,6 +334,21 @@ class _CloudPlantingWizardPageState
               CloudTag(accuracyText, color: primary),
             ],
           ),
+          const SizedBox(height: 6),
+          Row(
+            children: [
+              CloudTag(zone.name, color: primary),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  '${cl.zone} · ${cl.pattern}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 9.5, color: cloudHint(context)),
+                ),
+              ),
+            ],
+          ),
           const SizedBox(height: 10),
           Row(
             children: [
@@ -333,6 +357,11 @@ class _CloudPlantingWizardPageState
               _climateItem('${cl.frostFree}天', '无霜期'),
               _climateItem(cl.pattern.replaceAll(' · ', '·'), '本地熟制'),
             ],
+          ),
+          const SizedBox(height: 6),
+          Text(
+            cl.desc,
+            style: TextStyle(fontSize: 9.5, height: 1.45, color: cloudHint(context)),
           ),
         ],
       ),
@@ -359,17 +388,20 @@ class _CloudPlantingWizardPageState
 
   Widget _cropStep(CloudFarmController c) {
     final plot = c.plotById(_plotId);
+    final zone = CloudSeed.zoneFor(c.location);
     final ids = [...CloudSeed.cropIds]
       ..sort((a, b) =>
-          CloudSeed.crops[b]!.suitability.compareTo(CloudSeed.crops[a]!.suitability));
+          CloudSeed.scoreOf(b, zone).compareTo(CloudSeed.scoreOf(a, zone)));
     final top = CloudSeed.crops[ids.first]!;
+    final topScore = CloudSeed.scoreOf(top.id, zone);
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 10, 16, 20),
       children: [
         _guideCard([
           TextSpan(
             text:
-                '先选作物。带「本地主栽」标签的作物与当前气候最匹配，例如${top.name}适宜度最高；选错也没关系，下一步还能改。',
+                '先选作物。当前定位属于${zone.name}（${zone.climate.zone}·${zone.climate.pattern}），'
+                '带「本地主栽」标签的作物与本地气候最匹配，例如${top.name}（$topScore 分）；选错也没关系，下一步还能改。',
           ),
         ]),
         _climateCard(c.location),
@@ -406,11 +438,11 @@ class _CloudPlantingWizardPageState
           ),
         ],
         const SizedBox(height: 10),
-        const CloudSectionHead(
+        CloudSectionHead(
           title: '选择作物',
-          sub: '按本地气候与“几年几熟”推荐',
+          sub: '按${zone.name}气候与熟制推荐',
         ),
-        for (final id in ids) _cropCard(CloudSeed.crops[id]!),
+        for (final id in ids) _cropCard(CloudSeed.crops[id]!, zone),
         Row(
           children: [
             Icon(Icons.auto_awesome,
@@ -434,8 +466,10 @@ class _CloudPlantingWizardPageState
     );
   }
 
-  Widget _cropCard(CropInfo crop) {
+  Widget _cropCard(CropInfo crop, ClimateZone zone) {
     final selected = _cropId == crop.id;
+    final score = CloudSeed.scoreOf(crop.id, zone);
+    final isPrimary = CloudSeed.isPrimary(crop.id, zone);
     final primary = Theme.of(context).colorScheme.primary;
     return Padding(
       padding: const EdgeInsets.only(bottom: 9),
@@ -486,8 +520,15 @@ class _CloudPlantingWizardPageState
                                   style: const TextStyle(
                                       fontSize: 14, fontWeight: FontWeight.w700)),
                               const SizedBox(width: 6),
-                              CloudTag(crop.suitable,
-                                  color: cropColor(crop.id)),
+                              CloudTag(
+                                  isPrimary
+                                      ? '本地主栽'
+                                      : score <= 0
+                                          ? '不适宜'
+                                          : crop.suitable,
+                                  color: isPrimary
+                                      ? cropColor(crop.id)
+                                      : const Color(0xFF8A8F8B)),
                             ],
                           ),
                           const SizedBox(height: 2),
@@ -500,7 +541,7 @@ class _CloudPlantingWizardPageState
                     Column(
                       crossAxisAlignment: CrossAxisAlignment.end,
                       children: [
-                        Text('${crop.suitability}',
+                        Text('$score',
                             style: TextStyle(
                                 fontSize: 17,
                                 fontWeight: FontWeight.w700,
@@ -534,6 +575,14 @@ class _CloudPlantingWizardPageState
                   crop.reason,
                   style: TextStyle(
                       fontSize: 10, height: 1.45, color: cloudHint(context)),
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  '${zone.name}：${isPrimary ? '本区域主栽，优先推荐' : score <= 0 ? '气候不适宜，不建议露地种植' : '可种植，建议结合轮作与市场安排'}',
+                  style: TextStyle(
+                      fontSize: 9.5,
+                      height: 1.4,
+                      color: isPrimary ? cropColor(crop.id) : cloudHint(context)),
                 ),
               ],
             ),
