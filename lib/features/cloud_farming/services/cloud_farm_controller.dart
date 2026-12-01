@@ -772,15 +772,25 @@ class CloudFarmController extends ChangeNotifier {
   }
 
   String _replyCrops() {
-    final cl = CloudSeed.region.climate;
+    final loc = state.location;
+    final zone = CloudSeed.zoneFor(loc);
+    final cl = zone.climate;
+    // 只推荐在该气候区可种的作物，并按本区域适宜度排序
     final list = CloudSeed.cropIds
         .map((id) => CloudSeed.crops[id]!)
+        .where((crop) => CloudSeed.scoreOf(crop.id, zone) > 0)
         .toList()
-      ..sort((a, b) => b.suitability.compareTo(a.suitability));
+      ..sort((a, b) => CloudSeed.scoreOf(b.id, zone)
+          .compareTo(CloudSeed.scoreOf(a.id, zone)));
     final top = list.take(3).toList();
-    return 'GPS 定位到 ${CloudSeed.region.name}，${cl.zone}，${cl.pattern}。\n'
-        '${top.asMap().entries.map((e) => '${e.key + 1}. ${e.value.name} · 适宜度 ${e.value.suitability} 分 · ${e.value.sowWindow}').join('\n')}\n'
-        '其中${top.first.name}为本地主栽品种，${top.first.reason}\n'
+    final primary = list
+        .where((crop) => CloudSeed.isPrimary(crop.id, zone))
+        .toList();
+    final lead = primary.isNotEmpty ? primary.first : top.first;
+    final place = loc.name.trim().isEmpty ? zone.name : loc.name.trim();
+    return 'GPS 定位到 $place，属${zone.name}，${cl.zone}，${cl.pattern}。\n'
+        '${top.asMap().entries.map((e) => '${e.key + 1}. ${e.value.name} · 适宜度 ${CloudSeed.scoreOf(e.value.id, zone)} 分 · ${e.value.sowWindow}').join('\n')}\n'
+        '其中${lead.name}为本地主栽品种，${lead.reason}\n'
         '在「新种植」中填写土壤问卷，可生成专属方案。';
   }
 

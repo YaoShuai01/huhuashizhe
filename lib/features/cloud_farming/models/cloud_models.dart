@@ -51,6 +51,40 @@ class CloudRegion {
   });
 }
 
+/// 气候区：决定该地区推荐哪些作物、各作物适宜度与气候参考值
+class ClimateZone {
+  final String id;
+  final String name;
+  final List<String> provinces;
+  final double latMin;
+  final double latMax;
+  final double lngMin;
+  final double lngMax;
+  final CloudClimate climate;
+  /// 该区域主栽作物（对应“本地主栽”标签）
+  final List<String> primary;
+  /// 各作物在该区域的适宜度（0—100）
+  final Map<String, int> scores;
+
+  const ClimateZone({
+    required this.id,
+    required this.name,
+    required this.provinces,
+    required this.latMin,
+    required this.latMax,
+    required this.lngMin,
+    required this.lngMax,
+    required this.climate,
+    required this.primary,
+    required this.scores,
+  });
+
+  bool matchesName(String text) => provinces.any(text.contains);
+
+  bool containsPoint(double lat, double lng) =>
+      lat >= latMin && lat <= latMax && lng >= lngMin && lng <= lngMax;
+}
+
 class CloudWeatherDay {
   final String label;
   final String icon;
@@ -677,7 +711,210 @@ class CloudSeed {
     'corn',
     'soybean',
     'pakchoi',
+    'potato',
+    'peanut',
+    'cotton',
+    'sorghum',
+    'millet',
+    'sugarcane',
+    'highland_barley',
   ];
+
+  /// 全国七大气候区：作物推荐、适宜度与气候参考值的依据
+  static const List<ClimateZone> zones = [
+    ClimateZone(
+      id: 'northeast',
+      name: '东北春麦区',
+      provinces: ['黑龙江', '吉林', '辽宁'],
+      latMin: 40,
+      latMax: 54,
+      lngMin: 115,
+      lngMax: 135,
+      climate: CloudClimate(
+        annualTemp: 4.5,
+        rainfall: 650,
+        frostFree: 135,
+        accumTemp: 2800,
+        soil: '黑土',
+        pattern: '一年一熟',
+        zone: '中温带',
+        desc: '无霜期短、热量一季有余两季不足，适合大豆、玉米、水稻与马铃薯。',
+      ),
+      primary: ['soybean', 'corn'],
+      scores: {
+        'rapeseed': 30, 'rice': 85, 'wheat': 55, 'corn': 92, 'soybean': 95,
+        'pakchoi': 60, 'potato': 90, 'peanut': 20, 'cotton': 5, 'sorghum': 55,
+        'millet': 45, 'sugarcane': 0, 'highland_barley': 10,
+      },
+    ),
+    ClimateZone(
+      id: 'north',
+      name: '华北冬麦区',
+      provinces: ['北京', '天津', '河北', '山东', '河南', '山西'],
+      latMin: 32,
+      latMax: 42,
+      lngMin: 110,
+      lngMax: 123,
+      climate: CloudClimate(
+        annualTemp: 12.5,
+        rainfall: 620,
+        frostFree: 200,
+        accumTemp: 4200,
+        soil: '潮土',
+        pattern: '两年三熟·一年两熟',
+        zone: '暖温带',
+        desc: '冬小麦—夏玉米为主体，棉花、花生集中，灌溉依赖度高。',
+      ),
+      primary: ['wheat', 'corn'],
+      scores: {
+        'rapeseed': 45, 'rice': 40, 'wheat': 95, 'corn': 90, 'soybean': 70,
+        'pakchoi': 78, 'potato': 70, 'peanut': 85, 'cotton': 88, 'sorghum': 70,
+        'millet': 68, 'sugarcane': 0, 'highland_barley': 5,
+      },
+    ),
+    ClimateZone(
+      id: 'yangtze',
+      name: '长江中下游',
+      provinces: ['湖北', '湖南', '江西', '安徽', '江苏', '浙江', '上海'],
+      latMin: 26,
+      latMax: 34.5,
+      lngMin: 103,
+      lngMax: 123,
+      climate: CloudClimate(
+        annualTemp: 16.8,
+        rainfall: 1100,
+        frostFree: 258,
+        accumTemp: 5150,
+        soil: '水稻土 / 潮土',
+        pattern: '稻油两熟·一年两熟',
+        zone: '北亚热带',
+        desc: '热量与降水充沛，稻油、稻麦轮作为主，春夏多雨需防渍害。',
+      ),
+      primary: ['rapeseed', 'rice'],
+      scores: {
+        'rapeseed': 95, 'rice': 93, 'wheat': 78, 'corn': 70, 'soybean': 72,
+        'pakchoi': 88, 'potato': 68, 'peanut': 65, 'cotton': 80, 'sorghum': 35,
+        'millet': 30, 'sugarcane': 15, 'highland_barley': 5,
+      },
+    ),
+    ClimateZone(
+      id: 'south',
+      name: '华南双季稻区',
+      provinces: ['广东', '广西', '海南', '福建', '台湾', '香港', '澳门'],
+      latMin: 18,
+      latMax: 26.5,
+      lngMin: 105,
+      lngMax: 122,
+      climate: CloudClimate(
+        annualTemp: 22.5,
+        rainfall: 1600,
+        frostFree: 340,
+        accumTemp: 7000,
+        soil: '红壤',
+        pattern: '一年三熟',
+        zone: '南亚热带',
+        desc: '热量充足、雨热同期，双季稻与甘蔗为主，台风与暴雨风险高。',
+      ),
+      primary: ['rice', 'sugarcane'],
+      scores: {
+        'rapeseed': 35, 'rice': 95, 'wheat': 20, 'corn': 75, 'soybean': 55,
+        'pakchoi': 85, 'potato': 50, 'peanut': 85, 'cotton': 30, 'sorghum': 25,
+        'millet': 15, 'sugarcane': 92, 'highland_barley': 0,
+      },
+    ),
+    ClimateZone(
+      id: 'southwest',
+      name: '西南山地',
+      provinces: ['四川', '重庆', '贵州', '云南'],
+      latMin: 21,
+      latMax: 33,
+      lngMin: 97,
+      lngMax: 110,
+      climate: CloudClimate(
+        annualTemp: 17.5,
+        rainfall: 1000,
+        frostFree: 300,
+        accumTemp: 5200,
+        soil: '黄壤 / 紫色土',
+        pattern: '一年两熟',
+        zone: '中亚热带山地',
+        desc: '垂直气候明显，玉米、马铃薯、水稻并存，坡耕地多、机械化难度大。',
+      ),
+      primary: ['corn', 'potato'],
+      scores: {
+        'rapeseed': 86, 'rice': 88, 'wheat': 58, 'corn': 90, 'soybean': 68,
+        'pakchoi': 82, 'potato': 93, 'peanut': 58, 'cotton': 25, 'sorghum': 55,
+        'millet': 40, 'sugarcane': 50, 'highland_barley': 25,
+      },
+    ),
+    ClimateZone(
+      id: 'northwest',
+      name: '西北灌溉区',
+      provinces: ['陕西', '甘肃', '宁夏', '新疆', '内蒙古'],
+      latMin: 33,
+      latMax: 49,
+      lngMin: 73,
+      lngMax: 115,
+      climate: CloudClimate(
+        annualTemp: 10.5,
+        rainfall: 350,
+        frostFree: 165,
+        accumTemp: 3800,
+        soil: '灰漠土 / 黄绵土',
+        pattern: '一年一熟',
+        zone: '温带大陆性',
+        desc: '光照足、降水少，靠灌溉高产，棉花、小麦、玉米与马铃薯为主。',
+      ),
+      primary: ['wheat', 'cotton'],
+      scores: {
+        'rapeseed': 65, 'rice': 35, 'wheat': 90, 'corn': 86, 'soybean': 50,
+        'pakchoi': 55, 'potato': 85, 'peanut': 45, 'cotton': 93, 'sorghum': 70,
+        'millet': 78, 'sugarcane': 0, 'highland_barley': 20,
+      },
+    ),
+    ClimateZone(
+      id: 'qinghai_tibet',
+      name: '青藏高原区',
+      provinces: ['西藏', '青海'],
+      latMin: 26,
+      latMax: 40,
+      lngMin: 78,
+      lngMax: 103,
+      climate: CloudClimate(
+        annualTemp: 5.5,
+        rainfall: 450,
+        frostFree: 120,
+        accumTemp: 1900,
+        soil: '高山草甸土',
+        pattern: '一年一熟',
+        zone: '高原温带',
+        desc: '海拔高、热量低，青稞与马铃薯为主，昼夜温差大、日照强。',
+      ),
+      primary: ['highland_barley', 'potato'],
+      scores: {
+        'rapeseed': 75, 'rice': 0, 'wheat': 62, 'corn': 15, 'soybean': 10,
+        'pakchoi': 60, 'potato': 82, 'peanut': 0, 'cotton': 0, 'sorghum': 5,
+        'millet': 15, 'sugarcane': 0, 'highland_barley': 92,
+      },
+    ),
+  ];
+
+  /// 依据定位名称（省/市）匹配气候区，匹配不到再按经纬度兜底
+  static ClimateZone zoneFor(CloudLocation loc) {
+    for (final z in zones) {
+      if (z.matchesName(loc.name)) return z;
+    }
+    for (final z in zones) {
+      if (z.containsPoint(loc.lat, loc.lng)) return z;
+    }
+    return zones.firstWhere((z) => z.id == 'yangtze');
+  }
+
+  static int scoreOf(String cropId, ClimateZone zone) =>
+      zone.scores[cropId] ?? CloudSeed.crops[cropId]?.suitability ?? 60;
+
+  static bool isPrimary(String cropId, ClimateZone zone) =>
+      zone.primary.contains(cropId);
 
   static final Map<String, CropInfo> crops = {
     'rapeseed': const CropInfo(
@@ -832,6 +1069,185 @@ class CloudSeed {
         CropStage(name: '成熟', s: 42, e: 58, sp: 72, ep: 100, tip: '叶球紧实时分批采收'),
       ],
     ),
+    'potato': const CropInfo(
+      id: 'potato',
+      name: '马铃薯',
+      variety: '鄂马铃薯5号',
+      season: '冬作 / 春作',
+      sowWindow: '11月 — 次年2月',
+      cycle: 100,
+      density: 4500,
+      yield: 2500,
+      waterNeed: '中等',
+      suitability: 88,
+      pattern: '一年两熟（冬作区）',
+      suitable: '适宜',
+      reason: '生育期短、适应性强，丘陵旱地与稻后茬均可种植，需防晚疫病。',
+      stages: [
+        CropStage(name: '播种', s: 0, e: 4, sp: 0, ep: 4, tip: '切块拌种，芽眼朝上，覆土 8—10cm'),
+        CropStage(name: '发芽', s: 4, e: 10, sp: 4, ep: 10, tip: '保持土壤湿润，防止烂种'),
+        CropStage(name: '出苗', s: 10, e: 18, sp: 10, ep: 18, tip: '出苗后及时破膜引苗'),
+        CropStage(name: '幼苗', s: 18, e: 32, sp: 18, ep: 28, tip: '中耕培土，追施提苗肥'),
+        CropStage(name: '分枝', s: 32, e: 45, sp: 28, ep: 38, tip: '现蕾前培土，控制旺长'),
+        CropStage(name: '现蕾', s: 45, e: 55, sp: 38, ep: 48, tip: '蕾期需水增加，重点防晚疫病'),
+        CropStage(name: '开花', s: 55, e: 65, sp: 48, ep: 58, tip: '花期遇雨抢晴喷药，避免田间积水'),
+        CropStage(name: '结薯', s: 65, e: 90, sp: 58, ep: 88, tip: '薯块膨大期保持均匀供水，防裂薯'),
+        CropStage(name: '成熟', s: 90, e: 100, sp: 88, ep: 100, tip: '茎叶枯黄后及时收获，避免绿薯'),
+      ],
+    ),
+    'peanut': const CropInfo(
+      id: 'peanut',
+      name: '花生',
+      variety: '豫花22号',
+      season: '春播',
+      sowWindow: '4月 — 5月',
+      cycle: 125,
+      density: 9000,
+      yield: 300,
+      waterNeed: '中等',
+      suitability: 82,
+      pattern: '一年两熟 / 两年三熟',
+      suitable: '适宜',
+      reason: '适宜沙壤土，固氮养地，花针期怕旱、结荚期怕涝。',
+      stages: [
+        CropStage(name: '播种', s: 0, e: 4, sp: 0, ep: 4, tip: '足墒播种，播深 3—5cm'),
+        CropStage(name: '发芽', s: 4, e: 10, sp: 4, ep: 10, tip: '地温稳定通过 15℃ 再播'),
+        CropStage(name: '出苗', s: 10, e: 18, sp: 10, ep: 18, tip: '查苗补种，防地下害虫'),
+        CropStage(name: '幼苗', s: 18, e: 32, sp: 18, ep: 28, tip: '清棵蹲苗，促根下扎'),
+        CropStage(name: '开花', s: 32, e: 50, sp: 28, ep: 42, tip: '花针期保持土壤湿润，忌大水漫灌'),
+        CropStage(name: '下针', s: 50, e: 65, sp: 42, ep: 54, tip: '结荚层保持疏松湿润，利于果针入土'),
+        CropStage(name: '结荚', s: 65, e: 95, sp: 54, ep: 76, tip: '结荚期需水高峰，注意排涝'),
+        CropStage(name: '饱果', s: 95, e: 115, sp: 76, ep: 92, tip: '叶面喷施磷酸二氢钾防早衰'),
+        CropStage(name: '成熟', s: 115, e: 125, sp: 92, ep: 100, tip: '饱果率 70% 以上及时收获'),
+      ],
+    ),
+    'cotton': const CropInfo(
+      id: 'cotton',
+      name: '棉花',
+      variety: '鄂杂棉10号',
+      season: '春播一熟',
+      sowWindow: '4月中下旬',
+      cycle: 200,
+      density: 1200,
+      yield: 250,
+      waterNeed: '较高',
+      suitability: 80,
+      pattern: '一年一熟',
+      suitable: '适宜',
+      reason: '需光热充足，蕾铃期怕连阴雨，适合长江流域与西北灌溉区。',
+      stages: [
+        CropStage(name: '播种', s: 0, e: 5, sp: 0, ep: 5, tip: '营养钵育苗，播前晒种'),
+        CropStage(name: '发芽', s: 5, e: 12, sp: 5, ep: 10, tip: '苗床温度控制在 25—30℃'),
+        CropStage(name: '出苗', s: 12, e: 22, sp: 10, ep: 18, tip: '齐苗后通风炼苗，防立枯病'),
+        CropStage(name: '幼苗', s: 22, e: 45, sp: 18, ep: 32, tip: '移栽后查苗补缺，追施提苗肥'),
+        CropStage(name: '现蕾', s: 45, e: 70, sp: 32, ep: 46, tip: '蕾期控旺，注意盲蝽象防治'),
+        CropStage(name: '开花', s: 70, e: 100, sp: 46, ep: 62, tip: '花铃期需水需肥高峰，重施花铃肥'),
+        CropStage(name: '结铃', s: 100, e: 150, sp: 62, ep: 86, tip: '伏桃期防烂铃，及时整枝打顶'),
+        CropStage(name: '吐絮', s: 150, e: 200, sp: 86, ep: 100, tip: '吐絮后抢晴采收，防雨淋霉变'),
+      ],
+    ),
+    'sorghum': const CropInfo(
+      id: 'sorghum',
+      name: '高粱',
+      variety: '晋杂22号',
+      season: '春播',
+      sowWindow: '4月 — 5月',
+      cycle: 120,
+      density: 8000,
+      yield: 450,
+      waterNeed: '较低',
+      suitability: 74,
+      pattern: '一年一熟',
+      suitable: '适宜',
+      reason: '耐旱耐涝耐盐碱，适合岗地与旱作区，注意防蚜虫与倒伏。',
+      stages: [
+        CropStage(name: '播种', s: 0, e: 4, sp: 0, ep: 4, tip: '地温稳定 12℃ 以上播种，播深 3—4cm'),
+        CropStage(name: '发芽', s: 4, e: 10, sp: 4, ep: 10, tip: '足墒播种，确保一播全苗'),
+        CropStage(name: '出苗', s: 10, e: 18, sp: 10, ep: 18, tip: '出苗后及时查补，防地下害虫'),
+        CropStage(name: '幼苗', s: 18, e: 35, sp: 18, ep: 30, tip: '蹲苗控旺，中耕除草'),
+        CropStage(name: '拔节', s: 35, e: 60, sp: 30, ep: 44, tip: '拔节期追施穗肥，适时灌溉'),
+        CropStage(name: '抽穗', s: 60, e: 75, sp: 44, ep: 56, tip: '抽穗期需水临界期，防旱'),
+        CropStage(name: '开花', s: 75, e: 85, sp: 56, ep: 66, tip: '花期防蚜虫，避免扬花期喷药'),
+        CropStage(name: '灌浆', s: 85, e: 105, sp: 66, ep: 86, tip: '灌浆期保绿叶，防早衰'),
+        CropStage(name: '成熟', s: 105, e: 120, sp: 86, ep: 100, tip: '籽粒变硬后及时收获，防鸟害'),
+      ],
+    ),
+    'millet': const CropInfo(
+      id: 'millet',
+      name: '谷子',
+      variety: '豫谷18号',
+      season: '春播 / 夏播',
+      sowWindow: '5月 — 6月',
+      cycle: 100,
+      density: 30000,
+      yield: 350,
+      waterNeed: '较低',
+      suitability: 72,
+      pattern: '一年一熟',
+      suitable: '适宜',
+      reason: '耐旱耐瘠，适合旱作梯田与丘陵岗地，谷子怕涝需起垄种植。',
+      stages: [
+        CropStage(name: '播种', s: 0, e: 4, sp: 0, ep: 4, tip: '浅播 2—3cm，播后镇压保墒'),
+        CropStage(name: '发芽', s: 4, e: 9, sp: 4, ep: 9, tip: '保持表墒，防播后干旱'),
+        CropStage(name: '出苗', s: 9, e: 16, sp: 9, ep: 16, tip: '出苗后及时间苗'),
+        CropStage(name: '幼苗', s: 16, e: 32, sp: 16, ep: 28, tip: '中耕除草，防谷子钻心虫'),
+        CropStage(name: '拔节', s: 32, e: 55, sp: 28, ep: 42, tip: '拔节期追肥，注意防倒伏'),
+        CropStage(name: '抽穗', s: 55, e: 70, sp: 42, ep: 54, tip: '抽穗期遇旱及时补灌'),
+        CropStage(name: '开花', s: 70, e: 80, sp: 54, ep: 64, tip: '开花期防鸟害与虫害'),
+        CropStage(name: '灌浆', s: 80, e: 92, sp: 64, ep: 84, tip: '灌浆期保叶防早衰'),
+        CropStage(name: '成熟', s: 92, e: 100, sp: 84, ep: 100, tip: '穗部变黄、籽粒变硬后收获'),
+      ],
+    ),
+    'sugarcane': const CropInfo(
+      id: 'sugarcane',
+      name: '甘蔗',
+      variety: '桂糖42号',
+      season: '春植蔗',
+      sowWindow: '2月 — 3月',
+      cycle: 330,
+      density: 5000,
+      yield: 6000,
+      waterNeed: '较高',
+      suitability: 78,
+      pattern: '一年一熟（宿根多年）',
+      suitable: '适宜',
+      reason: '热量需求高，华南主栽，伸长期需水肥充足，注意防台风倒伏。',
+      stages: [
+        CropStage(name: '下种', s: 0, e: 10, sp: 0, ep: 4, tip: '双芽苗下种，覆土 5cm，施足基肥'),
+        CropStage(name: '发芽', s: 10, e: 25, sp: 4, ep: 10, tip: '保持土壤湿润，提高萌芽率'),
+        CropStage(name: '出苗', s: 25, e: 45, sp: 10, ep: 18, tip: '查苗补苗，保证基本苗数'),
+        CropStage(name: '分蘖', s: 45, e: 90, sp: 18, ep: 32, tip: '分蘖期追施氮肥，培土促根'),
+        CropStage(name: '拔节', s: 90, e: 180, sp: 32, ep: 56, tip: '拔节期重施攻茎肥'),
+        CropStage(name: '伸长', s: 180, e: 280, sp: 56, ep: 88, tip: '伸长期需水高峰，保持土壤湿润'),
+        CropStage(name: '成熟', s: 280, e: 330, sp: 88, ep: 100, tip: '糖分积累后适期砍收'),
+      ],
+    ),
+    'highland_barley': const CropInfo(
+      id: 'highland_barley',
+      name: '青稞',
+      variety: '藏青2000',
+      season: '春播',
+      sowWindow: '3月 — 4月',
+      cycle: 130,
+      density: 18000,
+      yield: 300,
+      waterNeed: '较低',
+      suitability: 70,
+      pattern: '一年一熟',
+      suitable: '适宜',
+      reason: '耐寒耐瘠薄，高原主粮，抽穗后防倒伏与条锈病。',
+      stages: [
+        CropStage(name: '播种', s: 0, e: 4, sp: 0, ep: 4, tip: '顶凌播种，播深 4—5cm'),
+        CropStage(name: '发芽', s: 4, e: 10, sp: 4, ep: 10, tip: '趁墒播种，确保出苗'),
+        CropStage(name: '出苗', s: 10, e: 20, sp: 10, ep: 18, tip: '出苗后防霜冻'),
+        CropStage(name: '分蘖', s: 20, e: 55, sp: 18, ep: 36, tip: '分蘖期追肥，防杂草'),
+        CropStage(name: '拔节', s: 55, e: 80, sp: 36, ep: 50, tip: '拔节期灌溉，防倒伏'),
+        CropStage(name: '抽穗', s: 80, e: 95, sp: 50, ep: 62, tip: '抽穗期重点防条锈病'),
+        CropStage(name: '开花', s: 95, e: 105, sp: 62, ep: 70, tip: '扬花期避免喷药影响授粉'),
+        CropStage(name: '灌浆', s: 105, e: 122, sp: 70, ep: 88, tip: '灌浆期防早衰与蚜虫'),
+        CropStage(name: '成熟', s: 122, e: 130, sp: 88, ep: 100, tip: '蜡熟末期及时收获'),
+      ],
+    ),
   };
 
   static CropInfo? cropOf(String? id) => id == null ? null : crops[id];
@@ -890,13 +1306,23 @@ IconData cropGlyph(String? cropId) {
       return Icons.local_florist;
     case 'rice':
     case 'wheat':
+    case 'highland_barley':
       return Icons.grass;
     case 'corn':
+    case 'sorghum':
+    case 'millet':
       return Icons.energy_savings_leaf;
     case 'soybean':
+    case 'peanut':
       return Icons.spa;
     case 'pakchoi':
       return Icons.eco;
+    case 'potato':
+      return Icons.grain;
+    case 'cotton':
+      return Icons.cloud_outlined;
+    case 'sugarcane':
+      return Icons.park;
     default:
       return Icons.add;
   }
@@ -916,6 +1342,20 @@ Color cropColor(String? cropId) {
       return const Color(0xFF6A9A3F);
     case 'pakchoi':
       return const Color(0xFF3D8B46);
+    case 'potato':
+      return const Color(0xFF9A7B4F);
+    case 'peanut':
+      return const Color(0xFFB08A3E);
+    case 'cotton':
+      return const Color(0xFF8FA6B8);
+    case 'sorghum':
+      return const Color(0xFFA8563C);
+    case 'millet':
+      return const Color(0xFFC2A33B);
+    case 'sugarcane':
+      return const Color(0xFF5D8F3F);
+    case 'highland_barley':
+      return const Color(0xFFB79A4B);
     default:
       return const Color(0xFF999999);
   }

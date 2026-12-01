@@ -533,6 +533,7 @@ class CloudEngine {
   }
 
   /// 生成种植方案（AI 适宜度与墒情推断）
+  /// [baseScore] 为作物在当前定位气候区的适宜度，缺省回落到作物全国参考值
   static PlantingPlan inferPlan({
     required CropInfo crop,
     required CloudPlot? plot,
@@ -540,6 +541,7 @@ class CloudEngine {
     required String irrigation,
     required DateTime sow,
     required String fertAge,
+    int? baseScore,
   }) {
     final now = DateTime.now();
     final m = moistureFor(
@@ -549,7 +551,7 @@ class CloudEngine {
       stageIdx: 0,
       now: now,
     );
-    var score = crop.suitability.toDouble();
+    var score = (baseScore ?? crop.suitability).toDouble();
     if (soil == 'sandy') score -= 5;
     if (soil == 'clay' && crop.id == 'rapeseed') score -= 3;
     if (irrigation == 'none' && crop.waterNeed == '较高') score -= 6;
@@ -562,7 +564,10 @@ class CloudEngine {
       score -= 6;
       late = true;
     }
-    score = score.clamp(60.0, 98.0);
+    // 区域适宜度过低时不再抬高到 60 分，避免把不适宜作物算成"可种"
+    final double floor =
+        baseScore == null ? 60.0 : (baseScore - 15.0).clamp(5.0, 98.0).toDouble();
+    score = score.clamp(floor, 98.0);
     final harvest = sow.add(Duration(days: crop.cycle));
     final soilInfo = CloudSeed.soilOf(soil);
     final irrInfo = CloudSeed.irrigationOf(irrigation);

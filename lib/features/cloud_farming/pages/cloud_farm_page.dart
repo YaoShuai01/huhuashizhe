@@ -141,7 +141,9 @@ class _CloudFarmHomeTabState extends ConsumerState<CloudFarmHomeTab> {
     final brief = first == null
         ? '今日墒情与长势平稳，保持巡田频次即可。'
         : '${first.title}。${first.window == '雨后再评估' ? '48 小时内有降雨，可暂缓操作并复测墒情。' : '按建议执行，完成后再校准一次云田长势。'}';
-    final climate = CloudSeed.region.climate;
+    // 气候卡随当前定位所属气候区变化（东北 / 华北 / 长江中下游 / 华南 / 西南 / 西北 / 青藏）
+    final zone = CloudSeed.zoneFor(c.location);
+    final climate = zone.climate;
 
     return Scaffold(
       appBar: AppBar(
@@ -236,7 +238,7 @@ class _CloudFarmHomeTabState extends ConsumerState<CloudFarmHomeTab> {
             const SizedBox(height: 12),
             _guideCard(context),
             const SizedBox(height: 12),
-            _climateCard(context, climate),
+            _climateCard(context, climate, zone.name),
             const SizedBox(height: 12),
             _aiBrief(context, brief, alerts.length, widget.onSwitchTab),
             CloudSectionHead(
@@ -870,7 +872,7 @@ class _CloudFarmHomeTabState extends ConsumerState<CloudFarmHomeTab> {
     return '${two(t.hour)}:${two(t.minute)}';
   }
 
-  Widget _climateCard(BuildContext context, CloudClimate cl) {
+  Widget _climateCard(BuildContext context, CloudClimate cl, String zoneName) {
     return CloudCard(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -882,7 +884,7 @@ class _CloudFarmHomeTabState extends ConsumerState<CloudFarmHomeTab> {
               const Text('本地立地条件',
                   style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
               const Spacer(),
-              CloudTag('区域气候参考值', color: cloudSubtle(context)),
+              CloudTag(zoneName, color: cloudSubtle(context)),
             ],
           ),
           const SizedBox(height: 10),

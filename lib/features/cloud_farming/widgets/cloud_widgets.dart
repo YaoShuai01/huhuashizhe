@@ -593,12 +593,24 @@ class CloudAlertCard extends StatelessWidget {
   }
 }
 
+/// 单株作物绘制回调（由田块详情页按作物分派，避免各视图画法不一致）
+typedef CropPlantPainter = void Function(
+    Canvas canvas, Offset base, double unit, int stageIdx, double sway);
+
 /// 作物动态场景（替代原型 SVG 动画）
 class CropScene extends StatefulWidget {
   final int stageIdx;
   final double height;
 
-  const CropScene({super.key, required this.stageIdx, this.height = 184});
+  /// 传入后按作物绘制植株；为空时使用内置通用画法
+  final CropPlantPainter? plantPainter;
+
+  const CropScene({
+    super.key,
+    required this.stageIdx,
+    this.height = 184,
+    this.plantPainter,
+  });
 
   @override
   State<CropScene> createState() => _CropSceneState();
@@ -633,6 +645,7 @@ class _CropSceneState extends State<CropScene> with SingleTickerProviderStateMix
           painter: _CropScenePainter(
             stageIdx: widget.stageIdx,
             sway: _controller.value,
+            plantPainter: widget.plantPainter,
           ),
         ),
       ),
@@ -643,8 +656,13 @@ class _CropSceneState extends State<CropScene> with SingleTickerProviderStateMix
 class _CropScenePainter extends CustomPainter {
   final int stageIdx;
   final double sway;
+  final CropPlantPainter? plantPainter;
 
-  _CropScenePainter({required this.stageIdx, required this.sway});
+  _CropScenePainter({
+    required this.stageIdx,
+    required this.sway,
+    this.plantPainter,
+  });
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -715,21 +733,27 @@ class _CropScenePainter extends CustomPainter {
     }
 
     // 植株：后排 8 株，前排 6 株
+    // 有作物绘制器时按作物分派（水稻 / 小麦 / 玉米 / 马铃薯 / 棉花 …）
+    final planter = plantPainter;
     for (var i = 0; i < 8; i++) {
-      _drawPlant(
-        canvas,
-        Offset(size.width * (0.04 + i * 0.13), size.height * 0.86),
-        size.height * (0.55 + (i % 3) * 0.025),
-        (i % 2 == 0 ? 1 : -1) * (sway - 0.5) * 0.025,
-      );
+      final base = Offset(size.width * (0.04 + i * 0.13), size.height * 0.86);
+      final unit = size.height * (0.55 + (i % 3) * 0.025);
+      final tilt = (i % 2 == 0 ? 1 : -1) * (sway - 0.5) * 0.025;
+      if (planter != null) {
+        planter(canvas, base, unit, stageIdx, tilt);
+      } else {
+        _drawPlant(canvas, base, unit, tilt);
+      }
     }
     for (var i = 0; i < 6; i++) {
-      _drawPlant(
-        canvas,
-        Offset(size.width * (0.10 + i * 0.16), size.height * 0.98),
-        size.height * (0.82 + (i % 2) * 0.05),
-        (i % 2 == 0 ? 1 : -1) * (sway - 0.5) * 0.04,
-      );
+      final base = Offset(size.width * (0.10 + i * 0.16), size.height * 0.98);
+      final unit = size.height * (0.82 + (i % 2) * 0.05);
+      final tilt = (i % 2 == 0 ? 1 : -1) * (sway - 0.5) * 0.04;
+      if (planter != null) {
+        planter(canvas, base, unit, stageIdx, tilt);
+      } else {
+        _drawPlant(canvas, base, unit, tilt);
+      }
     }
 
     // 土粒
@@ -857,7 +881,9 @@ class _CropScenePainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _CropScenePainter old) =>
-      old.stageIdx != stageIdx || old.sway != sway;
+      old.stageIdx != stageIdx ||
+      old.sway != sway ||
+      old.plantPainter != plantPainter;
 }
 
 /// 简单指标格
