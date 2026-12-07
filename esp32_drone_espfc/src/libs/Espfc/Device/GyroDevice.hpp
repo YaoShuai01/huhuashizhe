@@ -43,6 +43,14 @@ public:
 
   virtual bool testConnection() = 0;
 
+  // 重新初始化器件：I2C 干扰或电源跌落会让 MPU6050 复位回 sleep 模式，
+  // 此时只有重新写配置寄存器才能恢复数据输出（否则读的全是 0 / NACK）
+  int reboot()
+  {
+    if (!_bus) return 0;
+    return begin(_bus, _addr);
+  }
+
   static const char** getNames();
   static const char* getName(DeviceType type);
 };

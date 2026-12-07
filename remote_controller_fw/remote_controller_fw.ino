@@ -5,9 +5,14 @@
  * 左摇杆接线：X(横滚)=GPIO1, Y(俯仰)=GPIO2, 电位器两端=3V3/GND
  * 右摇杆接线：X(偏航)=GPIO4, Y(油门)=GPIO5, 电位器两端=3V3/GND
  * 按键接线（对地，按下LOW，内部上拉）：
- *   B1俯仰+=GPIO15, B2俯仰-=GPIO16, B3横滚+=GPIO17, B4横滚-=GPIO18, B5偏航+=GPIO21,
- *   B6偏航-=GPIO38, B7喷洒+=GPIO39, B8喷洒-=GPIO40, B9喷洒启停=GPIO41
+ *   俯仰+=GPIO15, 俯仰-=GPIO16, 横滚+=GPIO17, 横滚-=GPIO18, 偏航+=GPIO21,
+ *   偏航-=GPIO38, 喷洒+=GPIO39, 喷洒-=GPIO40, 喷洒启停=GPIO41
  * 蜂鸣器接线：无源蜂鸣器 + 极=GPIO42（2700Hz 方波驱动，未接100Ω限流电阻），- 极=GND
+ *
+ * PC 手柄模式（有线 USB HID）：
+ *   上电时同时按住「偏航微调+」和「偏航微调-」保持 4 秒进入。
+ *   进入后不启动 WiFi/ESP-NOW，不连飞控；必须插板上原生 USB 口（不是 CH343 那个）。
+ *   左摇杆=左摇杆(X/Y)，右摇杆=右摇杆(Z/Rz)，9 个按键 = 按钮 1..9（按上面顺序）。
  *
  * 遥控模式（默认）：
  *   不加入飞控 AP（AP 让给手机 APP）。只扫描 "HuHuaShiZhe-Drone" 拿到 BSSID/信道，
@@ -28,6 +33,8 @@
 #include <esp_wifi.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
+#include "USB.h"
+#include "USBHIDGamepad.h"
 #include "cnfont.h"   // 16x16 汉字点阵（gen_cnfont.ps1 生成）
 
 #define FW_VERSION "RC v3"
@@ -49,8 +56,8 @@
 
 // ---------------- 按键引脚定义（按正式接线表，对地，按下LOW，内部上拉） ----------------
 const uint8_t BTN_PIN[9]   = {15, 16, 17, 18, 21, 38, 39, 40, 41};
-const char    *BTN_NAME[9] = {"B1 俯仰+", "B2 俯仰-", "B3 横滚+", "B4 横滚-",
-                              "B5 偏航+", "B6 偏航-", "B7 喷洒+", "B8 喷洒-", "B9 喷洒启停"};
+const char    *BTN_NAME[9] = {"俯仰+", "俯仰-", "横滚+", "横滚-",
+                              "偏航+", "偏航-", "喷洒+", "喷洒-", "喷洒启停"};
 static bool btnState[9];        // 当前是否按下（15ms 稳定消抖后）
 
 // ---------------- 无源蜂鸣器（实测确认：需 2700Hz 方波驱动，直流电平不响） ----------------
@@ -76,6 +83,16 @@ static void beepUpdate() {
   if (beepUntil != 0 && millis() >= beepUntil) {
     buzzerOff();
     beepUntil = 0;
+  }
+}
+
+// 阻塞等待：期间正常关闭到期的蜂鸣（校准流程内部用，主循环用 beepUpdate）
+// 修复：以前校准开始那声 beep(300) 会因为主循环阻塞关不掉而响满全程
+static void waitMs(uint32_t ms) {
+  const uint32_t end = millis() + ms;
+  while (millis() < end) {
+    beepUpdate();
+    delay(15);
   }
 }
 
@@ -889,6 +906,7 @@ static void calibrateSticks() {
       fbFillRect(2, 52, w, 6, 1);
       oledFlush();
     }
+    beepUpdate();
     delay(5);
   }
   if (!still) Serial.println("[CAL] 摇杆一直没静止，按当前值校准");
@@ -896,7 +914,7 @@ static void calibrateSticks() {
   // 静止后再平均 128 次，进一步压噪
   for (uint8_t i = 0; i < 4; i++) {
     uint32_t sum = 0;
-    for (uint8_t n = 0; n < 128; n++) { sum += readAxisRaw(i); delay(2); }
+    for (uint8_t n = 0; n < 128; n++) { sum += readAxisRaw(i); beepUpdate(); delay(2); }
     axisCenter[i] = (int16_t)(sum / 128);
     Serial.printf("[CAL] %s center = %d\n", AXIS_NAME[i], axisCenter[i]);
   }
@@ -918,7 +936,7 @@ static void drawAxisRow(int16_t y, const char *label, uint16_t val) {
 // 然后用 ESP-NOW 直接和飞控对发：控制 50Hz、遥测 10Hz。
 // 之前手柄也当 AP 客户端，AP 名额被挤占后手机/手柄互相踢，遥测就时有时无。
 #define FC_AP_SSID      "HuHuaShiZhe-Drone"   // 只用来扫描 BSSID/信道，不做连接
-#define RC_SEND_MS      20       // 50Hz 控制帧
+#define RC_SEND_MS      10       // 100Hz 控制帧（50Hz 手感延迟明显，翻倍提速）
 #define RC_DRAW_MS      100      // 10Hz 屏幕刷新
 #define RC_LINK_TIMEOUT 1500     // 1.5s 没遥测才断油门（飞控自己是 2s 断油门）
 #define RC_RESCAN_TIMEOUT 8000   // 8 秒都没遥测才重新扫描（扫描会跳信道，不能轻易做）
@@ -976,9 +994,9 @@ static uint8_t rcB9Progress = 0;
 static bool rcCalBusy = false;          // 校准序列进行中（防止重复触发）
 static uint32_t rcCalHoldStart = 0;
 
-static int axisToPercent(uint16_t v) {
+static int axisToPercent(uint16_t v, int deadband = RC_DEADBAND) {
   const int d = (int)v - 2048;
-  if (abs(d) < RC_DEADBAND) return 0;
+  if (abs(d) < deadband) return 0;
   return constrain(d * 100 / 2047, -100, 100);
 }
 
@@ -1167,11 +1185,12 @@ static void axisAutoZero(uint32_t now) {
       stillAt[i] = now;
       continue;
     }
-    if (now - stillAt[i] < 2000) continue;          // 静止不够久
+    if (now - stillAt[i] < 1000) continue;          // 静止不够久
     const int d = (int)raw - (int)axisCenter[i];
     if (d > 350 || d < -350) continue;              // 大幅偏转 = 有人动杆，不当中位
-    if (d > 8) axisCenter[i]++;
-    else if (d < -8) axisCenter[i]--;
+    // 每次修 3 个计数（约 60/s）：摇杆磨损/温漂造成的中值偏移能在 1 秒内修正
+    if (d > 8) axisCenter[i] += 3;
+    else if (d < -8) axisCenter[i] -= 3;
   }
 }
 
@@ -1394,19 +1413,22 @@ static void calSend(const char* cmd, uint32_t ms) {
   while (millis() < end) {
     snprintf(buf, sizeof(buf), "%sPIT:0;ROL:0;THR:0;YAW:0;SPR:0\n", cmd);
     esp_now_send(rcPeerMac, (const uint8_t*)buf, strlen(buf));
+    beepUpdate();
     delay(20);
   }
 }
 
-// 屏幕显示校准步骤提示并等待
+// 屏幕显示校准步骤提示并阻塞等待（期间正常处理蜂鸣到期）
+// 每步进入时短鸣一声，让整个流程有明确的节奏反馈
 static void calScreen(const char* no, const char* name, const char* hint1, const char* hint2, uint32_t ms) {
+  beep(60);
   fbClear();
   fbDrawStr(2, 1, no, 1);
   fbDrawStr(2, 14, name, 1);
   fbDrawStr(2, 30, hint1, 1);
   fbDrawStr(2, 42, hint2, 1);
   oledFlush();
-  delay(ms);
+  waitMs(ms);
 }
 
 // 一键全套校准（阻塞约 60 秒，期间必须保持飞机上锁且不动）：
@@ -1420,17 +1442,17 @@ static void runFullCalibration() {
   // 2. 陀螺零偏：飞机完全静止
   calScreen("CAL 1/5", "GYRO", "DON'T MOVE", "WAIT 3S", 1000);
   calSend("CAL:2;", 500);
-  delay(2500);
+  waitMs(2500);
 
   // 3. 水平校准：给用户 2 秒把飞机放到水平面上
   calScreen("CAL 2/5", "LEVEL", "PLACE FLAT", "NOW", 2000);
   calSend("CAL:1;", 500);
-  delay(2500);
+  waitMs(2500);
 
   // 4. 高度零点：原地静止重采地面气压（消除开机搬运后的高度误差）
   calScreen("CAL 3/5", "BARO ZERO", "STILL", "WAIT 3S", 1000);
   calSend("CAL:4;", 500);
-  delay(1500);
+  waitMs(1500);
 
   // 5. 磁力计：缓慢绕三轴各转一圈，持续 30 秒
   calScreen("CAL 4/5", "MAG", "ROTATE 360", "SLOW ALL AXES", 1000);
@@ -1451,7 +1473,8 @@ static void runFullCalibration() {
       const int w = (s + 1) * 124 / 30;
       for (int x = 2; x < 2 + w && x < 126; x++) { fbPixel(x, 58, 1); fbPixel(x, 59, 1); }
       oledFlush();
-      delay(1000);
+      if (s % 5 == 4) beep(60);   // 磁力计每 5 秒短鸣一声做进度提示
+      waitMs(1000);
     }
   }
 
@@ -1461,7 +1484,7 @@ static void runFullCalibration() {
   oledFlush();
   beep(500);
   Serial.println("[CAL] ===== 全套校准完成 =====");
-  delay(1500);
+  waitMs(1500);
 }
 
 static void rcLoop(uint32_t now) {
@@ -1562,7 +1585,9 @@ static void rcLoop(uint32_t now) {
 
   rcPit = constrain(axisToPercent(ly) * RC_SIGN_PIT + rcTrimPit, -100, 100);
   rcRol = constrain(axisToPercent(lx) * RC_SIGN_ROL + rcTrimRoll, -100, 100);
-  rcYaw = constrain(axisToPercent(rx) * RC_SIGN_YAW + rcTrimYaw, -100, 100);
+  // 偏航死区加大到 4%：右摇杆电位器回中残余（几十个 ADC 计数）会让飞控
+  // 持续收到偏航指令而"松杆还在转"，死区吃掉这点残余即可
+  rcYaw = constrain(axisToPercent(rx, 100) * RC_SIGN_YAW + rcTrimYaw, -100, 100);
 
   // 回中保持油门：上推增加、下拉减小、回中保持
   // 用 20ms 的 dt 积分，避免 500Hz 主循环把油门飞快拉满
@@ -1611,14 +1636,157 @@ static void rcLoop(uint32_t now) {
   delay(2);
 }
 
-void setup() {
-  Serial.begin(115200);
-  delay(300);
-  Serial.println();
-  Serial.println("=== 护花使者遥控器 " FW_VERSION " ===");
-  Serial.println("[BOOT] " __DATE__ " " __TIME__);
+// ================= PC USB 手柄模式（插板上的原生 USB 口） =================
+// 上电时同时按住「偏航微调 +」和「偏航微调 -」保持 4 秒进入。
+// 进入后不初始化 WiFi / ESP-NOW，不连飞控，只做一个标准 USB HID 手柄。
+#define PAD_MODE_HOLD_MS 4000
+#define PAD_HOTKEY_MS    3000    // 遥控模式里双键长按 3 秒直接重启进手柄模式
+#define PAD_DEADZONE     90      // 与摇杆 ADC 实测抖动(±50)匹配
+#define PAD_SEND_MS      4       // 250Hz 上报
+#define PAD_DRAW_MS      200
 
-  // 遥控链路：ESP-NOW 点对点。绝不加入飞控 AP（AP 名额留给手机 APP），
+// 软件重启后 RTC 内存仍保留，用来告诉下次开机“直接进手柄模式”
+RTC_NOINIT_ATTR uint32_t padBootMagic;
+#define PAD_BOOT_MAGIC 0x50414421u
+
+static bool padMode = false;
+static USBHIDGamepad pad;
+static int8_t padX = 0, padY = 0, padZ = 0, padRz = 0;
+
+// 0..4095（中值 2048）→ -127..127，带回中死区
+static int8_t padAxis(uint16_t v, bool invert) {
+  const int d = (int)v - 2048;
+  if (abs(d) < PAD_DEADZONE) return 0;
+  int mag = (abs(d) - PAD_DEADZONE) * 127 / (2047 - PAD_DEADZONE);
+  if (mag > 127) mag = 127;
+  if ((d > 0) == invert) return (int8_t)(-mag);
+  return (int8_t)mag;
+}
+
+// 上电检测：两个偏航微调键同时按住满 4 秒才进手柄模式，中途松开就回遥控
+static bool padModeCheck() {
+  if (digitalRead(BTN_PIN[4]) != LOW || digitalRead(BTN_PIN[5]) != LOW) return false;
+  Serial.println("[PAD] 偏航微调双键按住，保持 4 秒进入 PC 手柄模式");
+  const uint32_t start = millis();
+  uint32_t lastDraw = 0;
+  while (millis() - start < PAD_MODE_HOLD_MS) {
+    if (digitalRead(BTN_PIN[4]) != LOW || digitalRead(BTN_PIN[5]) != LOW) {
+      Serial.println("[PAD] 已松开，继续遥控模式");
+      return false;
+    }
+    if (millis() - lastDraw >= 100) {
+      lastDraw = millis();
+      fbClear();
+      fbDrawStr(2, 1, "PC GAMEPAD MODE", 1);
+      fbDrawStr(2, 18, "KEEP HOLDING", 1);
+      fbDrawStr(2, 30, "YAW TRIM + / -", 1);
+      const int w = (int)((millis() - start) * 124 / PAD_MODE_HOLD_MS);
+      fbFillRect(2, 46, w, 8, 1);
+      oledFlush();
+    }
+    delay(10);
+  }
+  return true;
+}
+
+// 遥控模式里随时可用：偏航微调双键长按 3 秒 → 重启进手柄模式。
+// 这样不用卡上电那一瞬间，插好线再按也来得及。
+static void padHotkeyTick(uint32_t now) {
+  static uint32_t bothSince = 0;
+  const bool both = (digitalRead(BTN_PIN[4]) == LOW) && (digitalRead(BTN_PIN[5]) == LOW);
+  if (!both || rcArmed) {
+    bothSince = 0;
+    return;
+  }
+  if (bothSince == 0) {
+    bothSince = now;
+    return;
+  }
+  if (now - bothSince < PAD_HOTKEY_MS) return;
+  Serial.println("[PAD] 偏航微调双键长按，重启进入 PC 手柄模式");
+  beep(120);
+  delay(150);
+  buzzerOff();
+  padBootMagic = PAD_BOOT_MAGIC;
+  ESP.restart();
+}
+
+static void padBegin() {
+  Serial.println("[PAD] 初始化 USB HID 手柄");
+  pad.begin();
+  USB.begin();
+  beep(120); delay(150); buzzerOff();   // 进入提示音，之后手柄模式静音
+  fbClear();
+  fbDrawStr(2, 1, "PC GAMEPAD", 1);
+  fbDrawStr(2, 14, "USB HID READY", 1);
+  fbDrawStr(2, 30, "NATIVE USB PORT", 1);
+  fbDrawStr(2, 42, "YAW TRIM+/- 4s", 1);
+  oledFlush();
+  delay(600);
+}
+
+static void padScanButtons(uint32_t now) {
+  static bool rawPrev[9] = {false};
+  static uint32_t rawChange[9] = {0};
+  for (uint8_t i = 0; i < 9; i++) {
+    const bool raw = (digitalRead(BTN_PIN[i]) == LOW);
+    if (raw != rawPrev[i]) { rawPrev[i] = raw; rawChange[i] = now; }
+    if (raw == btnState[i]) continue;
+    if (now - rawChange[i] < 30) continue;
+    btnState[i] = raw;
+    Serial.printf("[BTN] %s %s\n", BTN_NAME[i], raw ? "按下" : "释放");
+  }
+}
+
+static void padDraw() {
+  fbClear();
+  fbDrawStr(2, 1, "PC GAMEPAD", 1);
+  fbDrawStr(86, 1, "USB", 1);
+  char b[26];
+  snprintf(b, sizeof(b), "X%+04d Y%+04d", padX, padY);
+  fbDrawStr(2, 20, b, 1);
+  snprintf(b, sizeof(b), "Z%+04d R%+04d", padZ, padRz);
+  fbDrawStr(2, 32, b, 1);
+  for (uint8_t i = 0; i < 9; i++) {
+    const int16_t bx = 2 + i * 14;
+    int16_t tx = bx + 4;
+    if (btnState[i]) {
+      fbFillRect(bx, 46, 13, 8, 1);
+      fbDrawChar(tx, 46, '1' + i, 0);
+    } else {
+      fbDrawChar(tx, 46, '1' + i, 1);
+    }
+  }
+  oledFlush();
+}
+
+static void padLoop() {
+  const uint32_t now = millis();
+  padScanButtons(now);
+
+  static uint32_t lastSend = 0;
+  if (now - lastSend >= PAD_SEND_MS) {
+    lastSend = now;
+    padX  = padAxis(readAxisCal(0), false);   // 左摇杆 横滚 → X
+    padY  = padAxis(readAxisCal(1), true);    // 左摇杆 俯仰 → Y（HID 上为负）
+    padZ  = padAxis(readAxisCal(2), false);   // 右摇杆 偏航 → Z
+    padRz = padAxis(readAxisCal(3), true);    // 右摇杆 油门 → Rz（HID 上为负）
+    uint32_t btns = 0;
+    for (uint8_t i = 0; i < 9; i++) if (btnState[i]) btns |= (1u << i);
+    pad.send(padX, padY, padZ, padRz, 0, 0, HAT_CENTER, btns);
+  }
+
+  static uint32_t lastDraw = 0;
+  if (now - lastDraw >= PAD_DRAW_MS) {
+    lastDraw = now;
+    padDraw();
+  }
+  delay(1);
+}
+
+// 遥控链路初始化（只在遥控模式调用）
+static void rcLinkBegin() {
+  // ESP-NOW 点对点。绝不加入飞控 AP（AP 名额留给手机 APP），
   // 只用一次扫描拿到飞控 AP 的 BSSID + 信道，然后直接和飞控对发。
   WiFi.persistent(false);
   WiFi.mode(WIFI_STA);
@@ -1633,6 +1801,14 @@ void setup() {
     Serial.println("[NOW] ESP-NOW 初始化完成，扫描飞控 AP");
   }
   WiFi.scanNetworks(true, true);   // 异步扫描，不卡开机
+}
+
+void setup() {
+  Serial.begin(115200);
+  delay(300);
+  Serial.println();
+  Serial.println("=== 护花使者遥控器 " FW_VERSION " ===");
+  Serial.println("[BOOT] " __DATE__ " " __TIME__);
 
   analogReadResolution(12);           // 0~4095
   analogSetAttenuation(ADC_11db);     // 全量程 0~3.3V
@@ -1651,6 +1827,26 @@ void setup() {
   oledInit();
   Serial.println("[INIT] OLED 初始化完成");
 
+  // 上次是双键长按触发的重启 → 直接进手柄模式
+  if (padBootMagic == PAD_BOOT_MAGIC) {
+    padBootMagic = 0;
+    padMode = true;
+    Serial.println("[PAD] 由双键长按重启进入 PC 手柄模式");
+    calibrateSticks();
+    padBegin();
+    return;
+  }
+
+  // 上电瞬间就按住双键也能进
+  if (padModeCheck()) {
+    padMode = true;
+    calibrateSticks();   // 手柄同样需要准确的摇杆中值
+    padBegin();
+    return;
+  }
+
+  rcLinkBegin();
+
   // 开机版本页：看到 REMOTE RC / RC v2 才说明新固件已经烧进去
   fbClear();
   fbDrawStr(2, 1, "REMOTE RC", 1);
@@ -1658,7 +1854,22 @@ void setup() {
   fbDrawStr(2, 24, "ESP-NOW LINK", 1);
   drawMixed(2, 36, "内八解锁", 1);
   oledFlush();
-  delay(1200);
+  // 版本页停留 1.2 秒；这期间再按住双键也来得及进手柄模式，不用抢上电瞬间
+  {
+    const uint32_t t0 = millis();
+    while (millis() - t0 < 1200) {
+      if (digitalRead(BTN_PIN[4]) == LOW && digitalRead(BTN_PIN[5]) == LOW) {
+        if (padModeCheck()) {
+          padMode = true;
+          calibrateSticks();
+          padBegin();
+          return;
+        }
+        break;
+      }
+      delay(10);
+    }
+  }
 
   // 开机自检：全屏点亮 0.6 秒（上黄下蓝）
   memset(frameBuf, 0xFF, BUF_SIZE);
@@ -1675,6 +1886,11 @@ void setup() {
 }
 
 void loop() {
+  if (padMode) {
+    padLoop();
+    return;
+  }
+
   // 按键消抖采样（30ms 内忽略抖动），状态变化即记录边沿事件
   uint32_t now = millis();
   static bool rawPrev[9] = {false};
@@ -1705,6 +1921,7 @@ void loop() {
   prevCombo = comboNow;
 
   beepUpdate();
+  padHotkeyTick(now);
   rcLinkTick(now);
   b9Tick(now);
 

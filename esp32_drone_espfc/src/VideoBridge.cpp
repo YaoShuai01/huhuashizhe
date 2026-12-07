@@ -86,6 +86,33 @@ static volatile uint32_t s_drop_segs = 0;
 // 非视频行处理器（由 main.cpp 注册，处理 LIST/DUMP 等控制台命令）
 static VbLineHandler s_line_cb = nullptr;
 
+// 日志导出期间屏蔽 VB 的周期统计/行回显打印，避免混进导出数据流
+static volatile bool s_mute_stats = false;
+
+void videoBridgeSetStatsMute(bool mute)
+{
+  s_mute_stats = mute;
+}
+
+// 日志导出提速：导出跑在本任务里（优先级 2），会被 pidTask(10) 饿到只有
+// ~600B/s。导出期间把本任务临时提到 12（图传空闲时不占 CPU），完事恢复
+static TaskHandle_t s_dumpBoostTask = nullptr;
+
+void videoBridgeSetDumpBoost(bool boost)
+{
+  if (boost) {
+    if (!s_dumpBoostTask) {
+      s_dumpBoostTask = xTaskGetCurrentTaskHandle();
+      vTaskPrioritySet(s_dumpBoostTask, 12);
+    }
+  } else {
+    if (s_dumpBoostTask) {
+      vTaskPrioritySet(s_dumpBoostTask, 2);
+      s_dumpBoostTask = nullptr;
+    }
+  }
+}
+
 void videoBridgeSetLineHandler(VbLineHandler cb)
 {
     s_line_cb = cb;
@@ -404,8 +431,10 @@ static void videoBridgeTask(void* arg)
                 if (c == '\n') {
                     line[line_n] = '\0';
                     if (line_n > 0) {
-                        printf("[VB] line rx: %s\n", line);
-                        fflush(stdout);
+                        if (!s_mute_stats) {
+                            printf("[VB] line rx: %s\n", line);
+                            fflush(stdout);
+                        }
                         s_line_cb(line);
                     }
                     line_n = 0;
@@ -421,12 +450,14 @@ static void videoBridgeTask(void* arg)
         // 每 5 秒打印 USB 吞吐：0 表示 P4 没在推流（未上电/C 口没接好）
         const uint32_t nowMs = millis();
         if (nowMs - statT >= 5000) {
-            printf("[VB] usb %u B/s sps=%u pps=%u idr=%u p=%u heap=%u\n",
-                   (unsigned)(statBytes * 1000 / (nowMs - statT)),
-                   (unsigned)s_cnt_sps, (unsigned)s_cnt_pps,
-                   (unsigned)s_cnt_idr, (unsigned)s_cnt_slice,
-                   (unsigned)ESP.getFreeHeap());
-            fflush(stdout);
+            if (!s_mute_stats) {
+                printf("[VB] usb %u B/s sps=%u pps=%u idr=%u p=%u heap=%u\n",
+                       (unsigned)(statBytes * 1000 / (nowMs - statT)),
+                       (unsigned)s_cnt_sps, (unsigned)s_cnt_pps,
+                       (unsigned)s_cnt_idr, (unsigned)s_cnt_slice,
+                       (unsigned)ESP.getFreeHeap());
+                fflush(stdout);
+            }
             statT = nowMs;
             statBytes = 0;
         }

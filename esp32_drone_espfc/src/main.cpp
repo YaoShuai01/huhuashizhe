@@ -12,6 +12,7 @@
 #include <freertos/task.h>
 
 #include "VideoBridge.h"
+#include "driver/usb_serial_jtag.h"
 
 // 板载 WS2812 全彩灯：DevKitC-1 v1.0 为 GPIO48；若板子是 v1.1（灯接 GPIO38）改这里
 // 节奏：蓝色每 1.5 秒一次；绿色每 3 秒一次（3 秒周期：0ms 蓝 → 180ms 绿 → 1500ms 蓝）
@@ -176,6 +177,27 @@ static void flightLogTick(uint32_t now)
 
   if (armed && !g_logOpen)
   {
+    // 只保留最近 3 份飞行日志：开录前把更旧的都删掉，防止分区写满
+    // 导致本次飞行写入失败（0 字节文件，坠机数据全丢）
+    int kept = 0;
+    char delPath[32];
+    // 先从新到旧数出最近 3 份（索引大的是新的）
+    for (int i = 999; i >= 0; i--)
+    {
+      snprintf(delPath, sizeof(delPath), "/flight_%03d.csv", i);
+      if (LittleFS.exists(delPath))
+      {
+        kept++;
+        if (kept > 3) LittleFS.remove(delPath);
+      }
+    }
+    if (kept > 3)
+    {
+      printf("[LOG] removed %d old logs, used=%u/%u\n", kept - 3,
+             (unsigned)LittleFS.usedBytes(), (unsigned)LittleFS.totalBytes());
+      fflush(stdout);
+    }
+
     int idx = 0;
     char path[32];
     do
@@ -241,10 +263,173 @@ static void serialLogHandleLine(const char* line)
 {
   String g_serialCmd = String(line);
   g_serialCmd.trim();
-  if (g_serialCmd.startsWith("LIST") || g_serialCmd.startsWith("DUMP"))
+  if (g_serialCmd.startsWith("SPEED") || g_serialCmd.startsWith("FSRD"))
+  {
+    // 基准测试：SPEED=纯 USB 发送 64KB，FSRD=纯 LittleFS 顺序读 256KB（不发送）
+    if (g_serialCmd.startsWith("SPEED"))
+    {
+      static uint8_t sbuf[1024];
+      memset(sbuf, 'x', sizeof(sbuf));
+      const int64_t t0 = esp_timer_get_time();
+      for (int i = 0; i < 64; i++)
+        usb_serial_jtag_write_bytes(sbuf, sizeof(sbuf), pdMS_TO_TICKS(100));
+      const int64_t dt = esp_timer_get_time() - t0;
+      printf("SPEED 64KB in %lld us = %lld KB/s\r\n", dt, (long long)(64 * 1000000LL / (dt / 1000 + 1)) / 1000);
+      fflush(stdout);
+    }
+    else
+    {
+      File root = LittleFS.open("/");
+      File f = root.openNextFile();
+      while (f)
+      {
+        if (String(f.name()).endsWith(".csv") && f.size() > 100000)
+        {
+          static uint8_t fbuf[1024];
+          const int64_t t1 = esp_timer_get_time();
+          size_t got = 0;
+          while (got < 256 * 1024 && f.available())
+          {
+            const size_t rd = f.read(fbuf, sizeof(fbuf));
+            if (!rd) break;
+            got += rd;
+            if ((got / 1024) % 32 == 0) vTaskDelay(1);
+          }
+          const int64_t dt1 = esp_timer_get_time() - t1;
+          printf("FSRD %uKB in %lld us = %lld KB/s\r\n", (unsigned)(got / 1024), dt1,
+                 (long long)((got / 1024) * 1000000LL / (dt1 / 1000 + 1)) / 1000);
+          fflush(stdout);
+          break;
+        }
+        f = root.openNextFile();
+      }
+      f.close();
+      root.close();
+    }
+    printf("===BENCH DONE===\r\n");
+    fflush(stdout);
+    return;
+  }
+  if (g_serialCmd.startsWith("STATS"))
+  {
+    // 机上统计：USB 吞吐只剩 ~150B/s，全量 DUMP 不现实。
+    // 在板上按 2 秒桶聚合整份日志，只回传每桶一行的摘要（电机 min/max、
+    // PID 输出、陀螺、油门、饱和计数），几 KB 就能完成翻机诊断。
+    String target = g_serialCmd.substring(5);
+    target.trim();
+    videoBridgeSetStatsMute(true);
+    videoBridgeSetDumpBoost(true);
+    File root = LittleFS.open("/");
+    File f = root.openNextFile();
+    while (f)
+    {
+      const String n = String(f.name());
+      if (!f.isDirectory() && n.endsWith(".csv") && (target.length() == 0 || String(f.name()) == target || n == target))
+      {
+        printf("===STATS %s %u===\r\n", n.c_str(), (unsigned)f.size());
+        fflush(stdout);
+        char row[256];
+        int c[22];
+        int64_t sum[19];
+        int mn[4], mx[4];
+        uint32_t bucketStart = 0;
+        int rows = 0, sat = 0, buckets = 0;
+        bool haveRow = false;
+        while (f.available())
+        {
+          const int len = f.readBytesUntil('\n', row, sizeof(row) - 1);
+          if (len <= 0) break;
+          row[len] = 0;
+          // 解析 22 列
+          int cnt = 0;
+          char *p = row;
+          while (cnt < 22)
+          {
+            char *endp;
+            const long v = strtol(p, &endp, 10);
+            if (endp == p) break;
+            c[cnt++] = (int)v;
+            p = endp;
+            if (*p == ',') p++;
+            else break;
+          }
+          if (cnt < 22 || c[1] != 1) continue;   // 只统计解锁中的行
+          if (!haveRow) { bucketStart = (uint32_t)c[0]; haveRow = true; }
+          if ((uint32_t)c[0] - bucketStart >= 2000 || rows == 0)
+          {
+            if (rows > 0)
+            {
+              // 输出上一桶：ms,行数,gyroR,gyroP,gyroY,spR,spP,outR,outP,油门,
+              // m0min,m0max,m1min,m1max,m2min,m2max,m3min,m3max,饱和数
+              // sum[k] 对应 c[k+2]：gx=0 gy=1 gz=2 sx=3 sy=4 sz=5 ox=6 oy=7 oz=8
+              // ir=9 ip=10 it=11 iy=12 m0..m3=13..16 alt=17 vario=18
+              printf("S:%u,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d\r\n",
+                     (unsigned)bucketStart, rows,
+                     (int)(sum[0] / rows), (int)(sum[1] / rows), (int)(sum[2] / rows),
+                     (int)(sum[3] / rows), (int)(sum[4] / rows),
+                     (int)(sum[6] / rows), (int)(sum[7] / rows),
+                     (int)(sum[11] / rows),
+                     mn[0], mx[0], mn[1], mx[1], mn[2], mx[2], mn[3], mx[3], sat);
+              buckets++;
+              if ((buckets & 7) == 0) { fflush(stdout); vTaskDelay(1); }
+            }
+            for (int i = 0; i < 19; i++) sum[i] = 0;
+            for (int i = 0; i < 4; i++) { mn[i] = 32767; mx[i] = -32768; }
+            sat = 0;
+            rows = 0;
+            bucketStart = (uint32_t)c[0];
+          }
+          for (int i = 2; i <= 20; i++) sum[i - 2] += c[i];   // 列 2..20（gyro..alt）
+          for (int i = 0; i < 4; i++)
+          {
+            const int m = c[15 + i];
+            if (m < mn[i]) mn[i] = m;
+            if (m > mx[i]) mx[i] = m;
+          }
+          if (abs(c[8]) >= 950 || abs(c[9]) >= 950) sat++;
+          rows++;
+        }
+        // 最后一个桶
+        if (rows > 0)
+        {
+          printf("S:%u,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d\r\n",
+                 (unsigned)bucketStart, rows,
+                 (int)(sum[0] / rows), (int)(sum[1] / rows), (int)(sum[2] / rows),
+                 (int)(sum[3] / rows), (int)(sum[4] / rows),
+                 (int)(sum[6] / rows), (int)(sum[7] / rows),
+                 (int)(sum[11] / rows),
+                 mn[0], mx[0], mn[1], mx[1], mn[2], mx[2], mn[3], mx[3], sat);
+        }
+        printf("===END===\r\n===DONE===\r\n");
+        fflush(stdout);
+        break;
+      }
+      f = root.openNextFile();
+    }
+    f.close();
+    root.close();
+    videoBridgeSetDumpBoost(false);
+    videoBridgeSetStatsMute(false);
+    return;
+  }
+  if (g_serialCmd.startsWith("LIST") || g_serialCmd.startsWith("DUMP") || g_serialCmd.startsWith("TAIL"))
   {
     const bool dump = g_serialCmd.startsWith("DUMP");
-    String target = g_serialCmd.substring(4);
+    const bool tail = g_serialCmd.startsWith("TAIL");
+    // TAIL <name> <kb>: 只导文件末尾 kb KB（崩溃分析通常只需要最后几秒）
+    String target = g_serialCmd.substring(tail ? 4 : 4);
+    long tailKb = 64;
+    if (tail)
+    {
+      const int sp = target.indexOf(' ');
+      if (sp > 0)
+      {
+        tailKb = atol(target.substring(sp + 1).c_str());
+        if (tailKb < 8) tailKb = 8;
+        if (tailKb > 1024) tailKb = 1024;
+        target = target.substring(0, sp);
+      }
+    }
     target.trim();
     File root = LittleFS.open("/");
     File f = root.openNextFile();
@@ -260,19 +445,30 @@ static void serialLogHandleLine(const char* line)
         {
           printf("===FILE %s %u===\r\n", base.c_str(), (unsigned)f.size());
           fflush(stdout);
-          if (dump)
+          if (dump || tail)
           {
-            uint8_t buf[256];
+            videoBridgeSetStatsMute(true);   // 导出期间屏蔽 VB 统计打印
+            videoBridgeSetDumpBoost(true);   // 导出期间临时提权，否则被 pidTask 饿死
+            size_t skip = 0;
+            if (tail && (long)f.size() > tailKb * 1024L)
+              skip = f.size() - (size_t)tailKb * 1024UL;
+            f.seek(skip);
+            uint8_t buf[1024];
             int chunks = 0;
             while (f.available())
             {
               const size_t rd = f.read(buf, sizeof(buf));
               if (!rd) break;
-              HHS_USB.write(buf, rd);
-              // 大文件连续发送会长时间占用 loop 任务触发看门狗，定期让出
-              if ((++chunks & 7) == 0) vTaskDelay(1);
+              // 直接走 usb_serial_jtag 驱动发送：VideoBridge 已安装该驱动，
+              // 走 HWCDC 的写入会和驱动争抢外设，实测吞吐只有 ~600B/s
+              usb_serial_jtag_write_bytes(buf, rd, pdMS_TO_TICKS(100));
+              // 大文件连续发送会长时间占用任务触发看门狗，定期让出
+              if ((++chunks & 31) == 0) vTaskDelay(1);
             }
+            videoBridgeSetDumpBoost(false);
+            videoBridgeSetStatsMute(false);
             printf("\r\n===END===\r\n");
+            fflush(stdout);
           }
         }
       }

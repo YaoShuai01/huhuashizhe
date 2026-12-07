@@ -76,6 +76,7 @@ private:
   bool _armCmd = false;
   bool _disarmLatch = false;
   uint16_t _throttle = 1000;
+  uint16_t _lostThrottle = 1000;   // 失联瞬间保持的最后油门（缓降起点）
 
   static constexpr uint16_t THROTTLE_MIN = 1000;
   static constexpr uint16_t THROTTLE_MAX = 2000;
@@ -83,6 +84,7 @@ private:
   static constexpr uint16_t ARM_OFF = 1000;
   static constexpr uint16_t ANGLE_ON = 1800;
   static constexpr uint32_t LINK_TIMEOUT_MS = 2000;   // 短暂丢包不切油门
+  static constexpr uint32_t LINK_HOLD_MS = 3500;      // 失联后先保持最后油门 1.5 秒
   static constexpr uint32_t DISARM_TIMEOUT_MS = 10000; // 失联 10 秒才自动上锁
 };
 

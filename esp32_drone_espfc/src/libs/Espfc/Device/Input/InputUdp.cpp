@@ -836,11 +836,24 @@ void InputUdp::tick(uint32_t now)
   if (_packets == 0 || (now - _lastPacketMs) > LINK_TIMEOUT_MS)
   {
     if (_linked) linkLost();
-    _throttle = THROTTLE_MIN;
-    _channels[2] = THROTTLE_MIN;
-    // A short WiFi stall cuts throttle but keeps the FC armed so the link can
-    // recover without a full disarm. Only a long outage disarms.
-    if ((now - _lastPacketMs) > DISARM_TIMEOUT_MS) _disarmLatch = true;
+    // 失联保护：立刻清油门等于空中断电（flight_000 两次翻机的二次伤害）。
+    // 改为：失联后保持最后油门 1.5 秒给链路恢复窗口，之后按每秒 120us 缓收，
+    // ~8 秒才完全归零；超过 DISARM_TIMEOUT_MS 才自动上锁。
+    // 期间姿态指令保持最后值，自稳继续工作。
+    const uint32_t lost = now - _lastPacketMs;
+    if (lost < LINK_HOLD_MS)
+    {
+      _lostThrottle = _throttle;   // 保持最后油门并持续记录，供衰减起点
+    }
+    else
+    {
+      const uint32_t over = lost - LINK_HOLD_MS;
+      int32_t decay = (int32_t)_lostThrottle - (int32_t)THROTTLE_MIN - (int32_t)(over / 50) * 6;
+      if (decay < 0) decay = 0;
+      _throttle = (uint16_t)(THROTTLE_MIN + decay);
+    }
+    _channels[2] = _throttle;
+    if (lost > DISARM_TIMEOUT_MS) _disarmLatch = true;
     _channels[4] = (_armCmd && !_disarmLatch) ? ARM_ON : ARM_OFF;
     applySpray();
     return;

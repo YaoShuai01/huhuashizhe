@@ -50,6 +50,7 @@ private:
 
   Model& _model;
   Device::GyroDevice* _gyro;
+  uint32_t _failCount = 0;   // 连续 I2C 读失败次数
 
 #ifdef ESPFC_HAL_DSP
   Utils::FFTAnalyzer _fft[3];

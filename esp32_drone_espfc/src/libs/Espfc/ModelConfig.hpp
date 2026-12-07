@@ -1132,9 +1132,29 @@ public:
     modelName[0] = 0;
 
 #ifdef ESPFC_HHS_PRESET
-    // HuHuaShiZhe airframe defaults: MPU6050 over 100kHz soft I2C, 250Hz PID loop,
-    // analog 50Hz ESCs, phone UDP receiver, angle mode always on.
-    i2cSpeed = 100;
+    applyHhsForcedTuning();
+#endif
+
+    // only local development settings
+    devPreset();
+  }
+
+#ifdef ESPFC_HHS_PRESET
+  // HHS 机型调参：每次开机都会被 Model::postLoad() 强制执行，覆盖 NVS 里
+  // 保存的旧值。历史教训：调参写在这里（构造函数）时，一旦校准触发过
+  // save()，NVS 中的旧配置就会一直覆盖预设，导致历次改 PID/PWM 全部无效。
+  // 这里只放调参项，不碰 WiFi/串口/校准偏置等需要持久化的用户数据。
+  void applyHhsForcedTuning()
+  {
+    // HuHuaShiZhe airframe: MPU6050 over hardware I2C, 250Hz PID loop,
+    // analog ESCs at 200Hz PWM, phone/RC UDP receiver, angle mode always on.
+    //
+    // I2C 400kHz：100kHz 时写出如下死局——陀螺 500Hz + 加速度计 500Hz
+    // 每次读 6 字节约 0.9ms，总线占用接近 100%（再加上 75Hz 磁力计和气压计）。
+    // 饱和后一次微小延迟就让传输重叠、I2C 状态机卡死，而陀螺读失败时
+    // GyroSensor 只是静默沿用旧值 => 姿态冻结、打杆无效、电机保持最后输出，
+    // 正是"横滚俯仰定格 + 右边推力不变"的现象。400kHz 把占用降到 ~24%。
+    i2cSpeed = 400;
     loopSync = 2; // 500Hz gyro -> 250Hz PID
     // MPU6050 X arrow points left, Y arrow points to the tail.
     // Needed body frame: forward = -sensor Y, left = +sensor X, which is yaw 270
@@ -1149,7 +1169,7 @@ public:
     // Enable auto-detection of BMP280 barometer (if wired later)
     baro.dev = BARO_DEFAULT;
 
-    // 解锁不要求卫星定位（默认 8 颗星会导致室内无法解锁）；只要求 GPS 模块在线
+    // 解锁不要求卫星定位（GPS 只做遥测，见 Actuator.cpp 的解锁检查）
     gps.minSats = 0;
 
     output.protocol = ESC_PROTOCOL_PWM;
@@ -1163,23 +1183,23 @@ public:
 
     failsafe.delay = 20; // 2s without UDP frames -> failsafe
 
-    // conservative starting point for a 250-450mm quad, tune with Betaflight Configurator
-    // P=30 reduced from 35 to prevent high-frequency oscillation that flips the quad
-    // D 项对振动最敏感，实测悬停时 D 输出跟着振动乱跳，20 -> 10
-    // F450 大桨机架（1045桨+2212/920KV）实测 P30/D10 仍打摆（电机1400<->2000us），
-    // 再降到 P22/I15/D5/F40：大桨慢电机对增益的容忍度远低于穿越机默认值
-    pid[FC_PID_ROLL] = {22, 15, 5, 40};
-    pid[FC_PID_PITCH] = {22, 15, 5, 40};
-    // 偏航 P/I 提高：日志显示 136deg/s 自旋时 PID 只输出 12% 差速，压不住
-    pid[FC_PID_YAW] = {40, 60, 0, 0};
-    pid[FC_PID_LEVEL] = {35, 0, 0, 0};
+    // F450 大桨机架（1045桨+2212/920KV）实测 P30/D10@50Hz 打摆（电机1400<->2000us），
+    // 降到 P22 后 200Hz PWM 消除了滞后，但 flight_021 显示 13~24 度倾角时回正
+    // 差动只有 14% 修不动 => P 回升到 26（200Hz 下滞后小，可承受）
+    pid[FC_PID_ROLL] = {26, 15, 5, 40};
+    pid[FC_PID_PITCH] = {26, 15, 5, 40};
+    // 偏航 P/I：I 从 60 降到 35。打杆时 I 项会积累"朝该方向转"的补偿，
+    // 松杆后衰减很慢 => 表现"回中后飞机仍继续往这个方向转"
+    pid[FC_PID_YAW] = {45, 35, 0, 0};
+    // 外环（角度）P 从 35 提到 45：松杆后更快拉回水平，减少"回中慢"
+    pid[FC_PID_LEVEL] = {45, 0, 0, 0};
     // 15% 的积分上限不足以为持续偏航扭矩提供稳态补偿
     iterm.limit = 35;
 
     // Gentle beginner rates. The upstream Betaflight defaults (rate 20/20/30,
     // super 40/40/36) give ~400 deg/s at full stick, which is far too twitchy
     // for this airframe and makes yaw/roll saturate and stop motors.
-    level.angleLimit = 25; // max tilt in angle mode
+    level.angleLimit = 18; // max tilt in angle mode（25° 打满杆倾得太狠，收到 18°）
     level.rateLimit = 200; // outer loop rate limit, deg/s
     input.rate[0] = 15;    // roll center sensitivity 150 deg/s
     input.rate[1] = 15;    // pitch center sensitivity 150 deg/s
@@ -1191,6 +1211,14 @@ public:
     input.expo[1] = 30;
     input.expo[2] = 20;
     input.deadband = 5;
+
+    // 遥控输入滤波：默认 autoFactor=50 => PT3 三阶低通，截止约 11Hz，
+    // 相位延迟接近 100ms，手感就是"打杆后飞机晚半拍"。
+    // 改成 PT1 50Hz，延迟降到约 3ms；100Hz 遥控帧率本身已足够平滑。
+    input.filterEnable = true;
+    input.filter = FilterConfig(FILTER_PT1, 50);
+    input.filterThrottle = FilterConfig(FILTER_PT1, 30);   // 油门略平滑，防抖
+    input.filterAutoFactor = 5;
 
     conditions[0].id = MODE_ARMED;
     conditions[0].ch = AXIS_AUX_1;
@@ -1208,11 +1236,8 @@ public:
     conditions[2].ch = AXIS_AUX_1;
     conditions[2].min = 1300;
     conditions[2].max = 2100;
-#endif
-
-    // only local development settings
-    devPreset();
   }
+#endif
 
   void devPreset()
   {

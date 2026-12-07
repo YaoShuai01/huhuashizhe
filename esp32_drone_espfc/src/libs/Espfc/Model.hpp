@@ -573,7 +573,9 @@ public:
     // init timers
     // sample rate = clock / ( divider + 1)
     state.gyro.timer.setRate(state.gyro.rate);
-    int accelRate = Utils::alignToClock(state.gyro.timer.rate, 500);
+    // 加速度计上限 500 -> 250Hz：MPU6050 的陀螺和加速度计分两次 I2C 传输，
+    // 两个都跑 500Hz 会把 100kHz 总线占满（详见 ModelConfig 的 i2cSpeed 注释）
+    int accelRate = Utils::alignToClock(state.gyro.timer.rate, 250);
     state.accel.timer.setRate(state.gyro.timer.rate, state.gyro.timer.rate / accelRate);
     state.loopTimer.setRate(state.gyro.timer.rate, config.loopSync);
     state.mixer.timer.setRate(state.loopTimer.rate, config.mixerSync);
@@ -605,6 +607,11 @@ public:
 
   void postLoad()
   {
+#ifdef ESPFC_HHS_PRESET
+    // 每次开机强制覆盖调参项：NVS 里的旧配置（历史上由校准 save() 写入）
+    // 不能再覆盖预设的 PID/PWM/滤波设置，否则改动永远不生效
+    config.applyHhsForcedTuning();
+#endif
     // load current sensor calibration
     for (size_t i = 0; i < AXIS_COUNT_RPY; i++)
     {

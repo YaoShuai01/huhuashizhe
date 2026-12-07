@@ -3,6 +3,7 @@
 #include "Hal/BusI2C.hpp"
 #include <Arduino.h>
 #include <Wire.h>
+#include <cstdio>
 
 namespace {
 
@@ -56,11 +57,58 @@ int BusI2C::begin(int sda, int scl, uint32_t speed)
 {
   if (sda == -1 || scl == -1) return 0;
 
+  _sda = sda;
+  _scl = scl;
+  _speed = speed;
+
   auto& dev = getI2C(_index);
   dev.begin(sda, scl, speed);
   dev.setTimeOut(50);
 
   return 1;
+}
+
+// 累计 I2C 错误，连续 3 次就执行总线恢复
+void BusI2C::noteError()
+{
+  if (++_errCount < 3) return;
+  recoverBus();
+}
+
+void BusI2C::recoverBus()
+{
+  _errCount = 0;
+
+  auto& dev = getI2C(_index);
+  dev.end();
+
+  // 解锁流程：SDA 释放为输入，SCL 作为输出打 9 个时钟，
+  // 让卡住的从机把剩余位发完并释放 SDA；随后补一个 STOP 条件。
+  pinMode(_sda, INPUT_PULLUP);
+  pinMode(_scl, OUTPUT);
+  digitalWrite(_scl, HIGH);
+  delayMicroseconds(10);
+  for (int i = 0; i < 9; i++)
+  {
+    digitalWrite(_scl, LOW);
+    delayMicroseconds(10);
+    digitalWrite(_scl, HIGH);
+    delayMicroseconds(10);
+  }
+  pinMode(_sda, OUTPUT);
+  digitalWrite(_sda, LOW);
+  delayMicroseconds(10);
+  digitalWrite(_scl, HIGH);
+  delayMicroseconds(10);
+  digitalWrite(_sda, HIGH);
+  delayMicroseconds(10);
+  pinMode(_sda, INPUT_PULLUP);
+
+  dev.begin(_sda, _scl, _speed);
+  dev.setTimeOut(50);
+
+  printf("[I2C] bus recovered (sda=%d scl=%d %lukHz)\n", _sda, _scl, (unsigned long)(_speed / 1000));
+  fflush(stdout);
 }
 
 int8_t IRAM_ATTR BusI2C::readFast(uint8_t devAddr, uint8_t regAddr, uint8_t length, uint8_t* data)
@@ -87,7 +135,11 @@ int8_t IRAM_ATTR BusI2C::read(uint8_t devAddr, uint8_t regAddr, uint8_t length, 
 
   if (_timeout > 0 && millis() - t1 >= _timeout && count < length) count = -1; // timeout
 
-  if (onError && count != length) onError();
+  if (count != length)
+  {
+    if (onError) onError();
+    noteError();
+  }
 
   return count;
 }
@@ -104,7 +156,11 @@ bool BusI2C::write(uint8_t devAddr, uint8_t regAddr, uint8_t length, const uint8
   }
   uint8_t status = dev.endTransmission();
 
-  if (onError && status != 0) onError();
+  if (status != 0)
+  {
+    if (onError) onError();
+    noteError();
+  }
 
   return status == 0;
 }

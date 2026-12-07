@@ -8,6 +8,12 @@ void videoBridgeBegin();
 typedef void (*VbLineHandler)(const char* line);
 void videoBridgeSetLineHandler(VbLineHandler cb);
 
+// 日志导出（DUMP/TAIL）期间屏蔽 VB 周期统计与行回显，防止混入导出数据
+void videoBridgeSetStatsMute(bool mute);
+
+// 日志导出期间临时提高本任务优先级（默认被 pidTask 饿到 ~600B/s）
+void videoBridgeSetDumpBoost(bool boost);
+
 // espfc.begin() 启动 WiFi AP 后由 main.cpp 置位。
 // 图传任务必须等它为真才能建 socket：lwIP 未初始化时 socket 调用会断言重启。
 extern volatile bool g_wifiReady;

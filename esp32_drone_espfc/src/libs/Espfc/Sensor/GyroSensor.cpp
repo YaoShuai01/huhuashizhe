@@ -129,7 +129,23 @@ int FAST_CODE_ATTR GyroSensor::read()
 
   Utils::Stats::Measure measure(_model.state.stats, COUNTER_GYRO_READ);
 
-  _gyro->readGyro(_model.state.gyro.raw);
+  if (!_gyro->readGyro(_model.state.gyro.raw))
+  {
+    // I2C 读失败：保持上一帧数据（填 0 会把姿态瞬间拉飞），
+    // 但连续失败约 100ms 说明器件已经停止响应（电源跌落复位回 sleep 或
+    // 总线被锁死），此时重新初始化器件；总线本身由 BusI2C::recoverBus 解锁。
+    // 历史问题：以前这里完全不检查返回值，读失败时静默沿用旧值，
+    // 表现为"横滚俯仰数据定格、打杆无效、电机保持最后输出"。
+    if (++_failCount >= 50)
+    {
+      _failCount = 0;
+      _gyro->reboot();
+      _gyro->setDLPFMode(_model.config.gyro.dlpf);
+      _gyro->setRate(_gyro->getRate());
+    }
+    return 0;
+  }
+  _failCount = 0;
 
   VectorFloat input = static_cast<VectorFloat>(_model.state.gyro.raw) * _model.state.gyro.scale;
   align(input, _model.config.gyro.align);
