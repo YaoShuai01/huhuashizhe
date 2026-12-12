@@ -1371,6 +1371,15 @@ class VersionInfoPage extends ConsumerWidget {
   List<Widget> _buildUpdateHistory() {
     final histories = [
       {
+        'version': 'v3.13.1',
+        'date': '2026-12-13',
+        'content': [
+          '修复识别服务日志误报：现在显示实际生效的推理后端（GPU / NNAPI / CPU）与单帧耗时',
+          '模型加载改用内存方式，规避中文路径下 TFLite 无法打开模型的问题',
+          '新增模型转换一致性校验与真机兼容性日志采集工具，便于排查端侧推理问题',
+        ],
+      },
+      {
         'version': 'v3.13.0',
         'date': '2026-12-01',
         'content': [
