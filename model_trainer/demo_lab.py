@@ -200,10 +200,11 @@ def to_probs(x: np.ndarray) -> np.ndarray:
     return e / e.sum()
 
 
-def scan_images(folder: Path, limit=20):
+def scan_images(folder: Path, limit=None):
+    """扫描文件夹里的全部图片；limit 只用于临时限制数量。"""
     exts = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
     files = sorted(p for p in folder.rglob("*") if p.suffix.lower() in exts)
-    if len(files) > limit:
+    if limit and len(files) > limit:
         idx = np.linspace(0, len(files) - 1, limit).round().astype(int)
         files = [files[i] for i in sorted(set(idx))]
     return files
@@ -224,9 +225,12 @@ class App:
         self.current_name = "模型转换一致性"
         self.stop_flag = False
         self.pending = None
+        self.limit = None
+        self.total = 0
 
         root.title("护花使者 · 实验演示台")
-        root.geometry(f"{W}x{H}")
+        sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
+        root.geometry(f"{W}x{H}+{max(0, (sw - W) // 2)}+{max(0, (sh - H) // 2)}")
         root.configure(bg=BG)
         root.resizable(False, False)
         root.bind("<Escape>", lambda e: root.destroy())
@@ -315,12 +319,15 @@ class App:
         # 右栏
         right = tk.Frame(body, bg=BG, width=RIGHT_W)
         right.place(x=LEFT_W + CENTER_W, y=0, width=RIGHT_W, height=H - TOP_H - BOT_H)
-        tk.Label(right, text="抓取画面（每组 20 张）", bg=BG, fg=SUB,
-                 font=(FONT, 10, "bold")).pack(anchor="w", padx=14, pady=(10, 2))
+        self.film_title = tk.Label(right, text="抓取画面（等待开始）", bg=BG, fg=SUB,
+                                   font=(FONT, 10, "bold"))
+        self.film_title.pack(anchor="w", padx=14, pady=(10, 2))
         self.film = tk.Canvas(right, bg=PANEL, highlightbackground=LINE,
                               highlightthickness=1, height=THUMB * 4 + 26)
         self.film.pack(fill="x", padx=12)
         self.film.bind("<Configure>", lambda e: self.draw_film())
+        self.film.bind_all("<MouseWheel>",
+                           lambda e: self.film.yview_scroll(-1 if e.delta > 0 else 1, "units"))
         tk.Label(right, text="运行日志", bg=BG, fg=SUB,
                  font=(FONT, 10, "bold")).pack(anchor="w", padx=14, pady=(10, 2))
         self.log = tk.Text(right, bg="#0F1A14", fg="#B9E6C9", font=("Consolas", 8),
@@ -367,39 +374,60 @@ class App:
     def set_folder(self, p: Path):
         self.folder = p
         self.folder_lbl.configure(text=str(p), fg=INK)
-        n = len(scan_images(p, 999))
+        n = len(scan_images(p))
         self.log_ts(f"选择文件夹 {p}")
-        self.log_ts(f"扫描到 {n} 张图片，每轮抽取最多 20 张", "ok")
-        self.narrate(f"已选择：{p}（扫描到 {n} 张图）　按 run 1 开始")
+        self.log_ts(f"扫描到 {n} 张图片，本轮将全部处理", "ok")
+        if n > 300:
+            self.log_ts(f"图片较多，按每张约 0.2 秒估算需要 {n * 0.2 / 60:.1f} 分钟；"
+                        f"想快点可以敲 limit 100", "warn")
+        self.narrate(f"已选择：{p}（共 {n} 张图，全部参与实验）　敲 run 1 开始")
 
     def clear_film(self):
         self.film.delete("all")
         self.thumbs = []
 
     def draw_film(self):
+        """整条胶片带重绘：清屏、或缩略图被裁剪时用。"""
         self.film.delete("all")
         w = max(120, self.film.winfo_width())
         h = max(120, self.film.winfo_height())
         if not self.thumbs:
-            self.film.create_text(w / 2, h / 2 - 12,
-                                  text="本实验不读取图片",
+            if self.exp_index >= 2:
+                t1, t2 = "本实验不读取图片", "数据来自实验记录文件"
+            else:
+                t1, t2 = "还没有抓取画面", "open 选择文件夹后点 run 1 / 2"
+            self.film.create_text(w / 2, h / 2 - 12, text=t1,
                                   fill="#B7C4BC", font=(FONT, 11, "bold"))
-            self.film.create_text(w / 2, h / 2 + 12,
-                                  text="数据来自实验记录文件",
+            self.film.create_text(w / 2, h / 2 + 12, text=t2,
                                   fill="#C8D2CB", font=(FONT, 9))
+            self.film.configure(scrollregion=(0, 0, w, h))
             return
+        for i in range(len(self.thumbs)):
+            self.draw_cell(i)
+        self.film.configure(scrollregion=(0, 0, w, 8 + self.film_rows() * THUMB + 8))
+        self.film.yview_moveto(1.0)
+
+    def film_rows(self):
+        return (len(self.thumbs) + GRID_COLS - 1) // GRID_COLS
+
+    def draw_cell(self, i):
+        """只画第 i 格；新图进来时不必整条带重画，几百张也不卡。"""
+        w = max(120, self.film.winfo_width())
         cellw = (w - 20) / GRID_COLS
-        for i, img in enumerate(self.thumbs):
-            r, c = divmod(i, GRID_COLS)
-            x = 10 + c * cellw
-            y = 8 + r * THUMB
-            self.film.create_rectangle(x, y, x + cellw - 6, y + THUMB - 6,
-                                       outline=GREEN if i == len(self.thumbs) - 1 else LINE,
-                                       width=2 if i == len(self.thumbs) - 1 else 1)
-            self.film.create_image(x + (cellw - 6) / 2, y + (THUMB - 6) / 2, image=img)
-            if i == len(self.thumbs) - 1:
-                self.film.create_text(x + (cellw - 6) / 2, y + THUMB - 14,
-                                      text=f"#{i + 1}", fill=GREEN, font=(FONT, 7, "bold"))
+        r, c = divmod(i, GRID_COLS)
+        x = 10 + c * cellw
+        y = 8 + r * THUMB
+        tag = f"cell{i}"
+        last = i == len(self.thumbs) - 1
+        self.film.create_rectangle(x, y, x + cellw - 6, y + THUMB - 6,
+                                   outline=GREEN if last else LINE,
+                                   width=2 if last else 1, tags=tag)
+        self.film.create_image(x + (cellw - 6) / 2, y + (THUMB - 6) / 2,
+                               image=self.thumbs[i], tags=tag)
+        if last:
+            self.film.create_text(x + (cellw - 6) / 2, y + THUMB - 14,
+                                  text=f"#{i + 1}", fill=GREEN,
+                                  font=(FONT, 7, "bold"), tags=tag)
 
     def push_thumb(self, path: Path):
         try:
@@ -409,9 +437,20 @@ class App:
         except Exception:  # noqa: BLE001
             return
         self.thumbs.append(photo)
-        if len(self.thumbs) > GRID_COLS * 4:
-            self.thumbs.pop(0)
-        self.draw_film()
+        if len(self.thumbs) > 1200:
+            del self.thumbs[:200]
+            self.draw_film()
+        elif len(self.thumbs) == 1:
+            self.draw_film()
+        else:
+            n = len(self.thumbs) - 1
+            self.film.delete(f"cell{n - 1}")
+            self.draw_cell(n - 1)
+            self.draw_cell(n)
+            w = max(120, self.film.winfo_width())
+            self.film.configure(scrollregion=(0, 0, w, 8 + self.film_rows() * THUMB + 8))
+            self.film.yview_moveto(1.0)
+        self.film_title.configure(text=f"抓取画面（已 {len(self.thumbs)} 张，向下滚动）")
 
     # ---------------- 线程通信
     def emit(self, kind, *args):
@@ -426,7 +465,9 @@ class App:
                 if kind == "cmd":
                     self.handle(args[0])
                 elif kind == "log":
-                    self.log_ts(*args) if len(args) == 1 else self.add_log(args[0], args[1])
+                    self.log_ts(args[0], args[1] if len(args) > 1 else None)
+                elif kind == "title":
+                    self.film_title.configure(text=args[0])
                 elif kind == "lograw":
                     self.add_log(args[0], args[1] if len(args) > 1 else None)
                 elif kind == "image":
@@ -487,13 +528,20 @@ class App:
     def run_convert(self):
         if not self.need_folder():
             return
-        files = scan_images(self.folder, 20)
+        self.stop_flag = False
+        files = scan_images(self.folder, self.limit)
         names = self.engine.runtimes
-        self.log_ts(f"开始一致性校验：{len(files)} 张 × {len(names)} 条链路")
-        self.narrate("正在逐张读图并推理：同一张图分别送进三条链路，比对 top-1")
+        self.total = len(files)
+        self.emit("title", f"抓取画面（共 {self.total} 张，向下滚动）")
+        self.emit("log", f"开始一致性校验：{len(files)} 张 × {len(names)} 条链路")
+        self.emit("narrate", f"正在逐张读图并推理：{len(files)} 张全部送进三条链路，比对 top-1")
 
         rows = []
         for i, f in enumerate(files):
+            if self.stop_flag:
+                self.emit("log", f"已在第 {i} 张中断（共 {len(files)} 张）", "warn")
+                self.emit("done", f"已中断：本轮只处理了 {i} / {len(files)} 张")
+                return
             out = self.engine.infer_all(f)
             self.emit("image", f)
             rec = {"idx": i + 1, "name": f.name, "pred": {}, "conf": {}, "probs": {}}
@@ -514,27 +562,28 @@ class App:
                 rec["delta"] = 0.0
             rows.append(rec)
             self.emit("lograw",
-                      f"#{i + 1:02d} {f.name[:26]:<26} {vals[0][:22]:<22} "
+                      f"#{i + 1:02d} {f.name[:24]:<24} {vals[0][:20]:<20} "
                       f"{'一致' if rec['agree'] else '不一致'}  "
                       f"Δ {rec['delta']:.1e}  {' '.join(lat)}",
                       "ok" if rec["agree"] else "err")
-            self.emit("draw", lambda c, rr=rows: self.draw_convert(c, rr))
+            self.emit("draw", lambda c, rr=list(rows), tt=self.total:
+                      self.draw_convert(c, rr, tt))
             time.sleep(0.06 if i < len(files) - 1 else 0)
 
         ok = sum(1 for r in rows if r["agree"])
         worst = max((r["delta"] for r in rows), default=0)
-        self.log_ts(f"完成：{ok}/{len(rows)} 一致，最大偏差 {worst:.1e}", "ok")
+        self.emit("log", f"完成：{ok}/{len(rows)} 一致，最大偏差 {worst:.1e}", "ok")
         self.emit("done", f"完成：{ok}/{len(rows)} 张三条链路结论一致，"
                           f"概率向量最大偏差 {worst:.1e}（浮点噪声量级）")
 
-    def draw_convert(self, c, rows, final=False):
+    def draw_convert(self, c, rows, total=0):
         c.delete("all")
         x0, y0 = 16, 12
         w = CENTER_W - 32
         c.create_rectangle(x0, y0, x0 + w, y0 + 84, fill=GREEN_L, outline=GREEN)
         c.create_text(x0 + 18, y0 + 14, text="已比对", fill=SUB, font=(FONT, 9), anchor="nw")
-        c.create_text(x0 + 18, y0 + 32, text=f"{len(rows)} / 20", fill=GREEN_D,
-                      font=(FONT, 24, "bold"), anchor="nw")
+        c.create_text(x0 + 18, y0 + 32, text=f"{len(rows)} / {total or len(rows)}",
+                      fill=GREEN_D, font=(FONT, 24, "bold"), anchor="nw")
         ok = sum(1 for r in rows if r["agree"])
         c.create_text(x0 + 150, y0 + 14, text="结论一致", fill=SUB, font=(FONT, 9), anchor="nw")
         c.create_text(x0 + 150, y0 + 34, text=f"{ok} 张", fill=GREEN,
@@ -573,34 +622,41 @@ class App:
     def run_normalize(self):
         if not self.need_folder():
             return
-        files = scan_images(self.folder, 20)
-        self.log_ts(f"开始归一化实验：{len(files)} 张")
-        self.narrate("每张图都先看输出总和：接近 1 直接当概率用，否则补算稳定 softmax")
+        self.stop_flag = False
+        files = scan_images(self.folder, self.limit)
+        self.total = len(files)
+        self.emit("title", f"抓取画面（共 {self.total} 张，向下滚动）")
+        self.emit("log", f"开始归一化实验：{self.total} 张全部处理")
+        self.emit("narrate", "每张图都先看输出总和：接近 1 直接当概率用，否则补算稳定 softmax")
 
         for i, f in enumerate(files):
+            if self.stop_flag:
+                self.emit("log", f"已在第 {i} 张中断（共 {self.total} 张）", "warn")
+                self.emit("done", f"已中断：本轮只处理了 {i} / {self.total} 张")
+                return
             out = self.engine.infer_all(f)
             self.emit("image", f)
             key = "ONNX" if "ONNX" in out else list(out)[0]
             y = out[key][0]
-            total = float(y.sum())
+            s = float(y.sum())
             mx = float(y.max())
             p = to_probs(y)
             j = int(p.argmax())
             raw_as_prob = mx * 100
             self.emit("lograw",
-                      f"#{i + 1:02d} {f.name[:24]:<24} 总和 {total:+.3f}  "
+                      f"#{i + 1:02d} {f.name[:24]:<24} 总和 {s:+.3f}  "
                       f"最大 {mx:.2f} → softmax 后 {p[j]:.4f}  "
                       f"（若直接当概率：{raw_as_prob:.0f}%）",
-                      "warn" if abs(total - 1) > 0.05 else "ok")
-            self.emit("draw", lambda c, t=total, m=mx, cf=float(p[j]),
-                      l=self.engine.label(j), rp=raw_as_prob, n=i + 1:
-                      self.draw_normalize(c, t, m, cf, l, rp, n))
-            time.sleep(0.35)
+                      "warn" if abs(s - 1) > 0.05 else "ok")
+            self.emit("draw", lambda c, t=s, m=mx, cf=float(p[j]),
+                      l=self.engine.label(j), rp=raw_as_prob, n=i + 1, tt=self.total:
+                      self.draw_normalize(c, t, m, cf, l, rp, n, tt))
+            time.sleep(0.15)
 
-        self.log_ts("归一化验证完成：所有图 top-1 稳定，判断分支按总和生效", "ok")
+        self.emit("log", "归一化验证完成：所有图 top-1 稳定，判断分支按总和生效", "ok")
         self.emit("done", "完成：原始分数不是概率，直接当概率会导致置信度溢出到几千个百分点")
 
-    def draw_normalize(self, c, total, mx, conf, label, raw_p, n):
+    def draw_normalize(self, c, total, mx, conf, label, raw_p, n, t_all=0):
         c.delete("all")
         x0, y0 = 16, 12
         w = (CENTER_W - 44) // 2
@@ -659,7 +715,7 @@ class App:
                       text=f"如果把最大值 {mx:.2f} 直接当置信度，界面会显示 {raw_p:.0f}%",
                       fill=INK, font=(FONT, 10), anchor="nw")
         c.create_text(x0 + 16, by + 64,
-                      text=f"第 {n} 张：界面上的数字随图片实时变化，不是预录",
+                      text=f"第 {n} / {t_all or n} 张：界面上的数字随图片实时变化，不是预录",
                       fill=SUB, font=(FONT, 9), anchor="nw")
 
     # ---------------- 实验 3：训练曲线
@@ -670,15 +726,15 @@ class App:
         rows = list(csv.DictReader(p.open(encoding="utf-8")))
         acc = [float(r["metrics/accuracy_top1"]) * 100 for r in rows]
         loss = [float(r["val/loss"]) for r in rows]
-        self.log_ts(f"读取训练记录 {p.name}：{len(acc)} 轮")
-        self.narrate("逐轮回放验证集准确率，曲线从第 1 轮开始长出来")
+        self.emit("log", f"读取训练记录 {p.name}：{len(acc)} 轮")
+        self.emit("narrate", "逐轮回放验证集准确率，曲线从第 1 轮开始长出来")
 
         for n in range(2, len(acc) + 1, 2):
             self.emit("draw", lambda c, k=n, a=acc, l=loss: self.draw_train(c, k, a, l))
             if n % 20 == 0:
                 self.emit("lograw", f"第 {n} 轮  acc {acc[n - 1]:.2f}%  loss {loss[n - 1]:.3f}")
             time.sleep(0.045)
-        self.log_ts(f"训练曲线回放完成，终值 {acc[-1]:.2f}%", "ok")
+        self.emit("log", f"训练曲线回放完成，终值 {acc[-1]:.2f}%", "ok")
         self.emit("done", f"完成：100 轮训练，终值 {acc[-1]:.2f}%，第 2 轮起稳定在 99% 以上")
 
     def draw_train(self, c, n, acc, loss):
@@ -724,10 +780,10 @@ class App:
             p = BASE / "experiment_out" / "acc_data.json"
         d = load_json(p)["models"]
         a, b = d["A_clean"], d["B_mix"]
-        self.log_ts(f"读取 A/B 结果 {p.name}")
-        self.log_ts(f"A 组：干净 {a['clean_acc']:.2f}% / 降质 {a['deg_acc']:.2f}%")
-        self.log_ts(f"B 组：干净 {b['clean_acc']:.2f}% / 降质 {b['deg_acc']:.2f}%", "ok")
-        self.narrate("两组模型结构完全相同，唯一区别是训练数据里有没有降质增广")
+        self.emit("log", f"读取 A/B 结果 {p.name}")
+        self.emit("log", f"A 组：干净 {a['clean_acc']:.2f}% / 降质 {a['deg_acc']:.2f}%")
+        self.emit("log", f"B 组：干净 {b['clean_acc']:.2f}% / 降质 {b['deg_acc']:.2f}%", "ok")
+        self.emit("narrate", "两组模型结构完全相同，唯一区别是训练数据里有没有降质增广")
 
         for g in range(1, 11):
             self.emit("draw", lambda c, k=g / 10, aa=a, bb=b: self.draw_ab(c, k, aa, bb))
@@ -780,7 +836,7 @@ class App:
 
     # ---------------- 实验 5：帧预算
     def run_budget(self):
-        self.log_ts("回放真机推理节奏：界面 16.7 ms 一帧，推理每 600 ms 一次")
+        self.emit("log", "回放真机推理节奏：界面 16.7 ms 一帧，推理每 600 ms 一次")
         t = 0
         while t <= 3000:
             t += 100
@@ -855,12 +911,26 @@ class App:
                 self.start_exp(int(arg) - 1)
             else:
                 self.narrate("用法：run 1 / 2 / 3 / 4 / 5")
+        elif low.startswith("limit"):
+            arg = low.replace("limit", "").strip()
+            if arg in ("", "all", "0"):
+                self.limit = None
+                self.log_ts("limit 已取消：文件夹里有多少张就处理多少张", "ok")
+                self.narrate("已取消数量限制，下一轮实验处理文件夹里的全部图片")
+            elif arg.isdigit() and int(arg) > 0:
+                self.limit = int(arg)
+                self.log_ts(f"limit 已设为 {self.limit} 张（均匀抽样）", "warn")
+                self.narrate(f"下一轮实验只跑 {self.limit} 张；敲 limit all 恢复全部")
+            else:
+                self.narrate("用法：limit 100 只跑 100 张；limit all 跑全部")
         elif low in ("clear", "c"):
+            self.stop_flag = True
             self.canvas.delete("all")
             self.clear_film()
             self.narrate("已清屏。open 选文件夹，run 1…5 启动实验")
         else:
-            self.narrate(f"未知命令「{cmd}」：可用 open / dir 路径 / run 1-5 / clear / quit")
+            self.narrate(f"未知命令「{cmd}」：可用 open / dir 路径 / run 1-5 / "
+                         f"limit N / limit all / clear / quit")
 
     def pump_cmds(self):
         try:
@@ -890,10 +960,11 @@ def main():
         root.attributes("-topmost", True)
     if preset_dir:
         app.set_folder(Path(preset_dir))
-    print("=" * 60)
+    print("=" * 68)
     print(" 护花使者 · 实验演示台")
-    print(" 命令：open 选文件夹 | dir 路径 | run 1-5 | clear | quit")
-    print("=" * 60)
+    print(" 命令：open 选文件夹 | dir 路径 | run 1-5 | limit N | limit all | clear | quit")
+    print(" 默认处理文件夹里的全部图片；图片流在右上角向下滚动")
+    print("=" * 68)
     root.mainloop()
 
 
