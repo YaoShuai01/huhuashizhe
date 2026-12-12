@@ -163,13 +163,16 @@ class ModelInferenceService {
   static Future<void> _isolateMain(_IsolateInit init) async {
     try {
       // 后台isolate内启用GPU/NNAPI，失败回退CPU
+      // 注意：三级回退必须记录"实际生效"的后端名，否则日志会把GPU/NNAPI也报成CPU
       Interpreter? interpreter;
+      var backend = 'CPU';
       try {
         final options = InterpreterOptions()..threads = 4;
         options.addDelegate(GpuDelegateV2());
         interpreter = Interpreter.fromBuffer(init.modelBytes, options: options);
-        debugPrint('[Inference] isolate内GPU加速已启用');
-      } catch (_) {
+        backend = 'GPU';
+      } catch (e) {
+        debugPrint('[Inference] GPU Delegate 不可用，降级: $e');
         interpreter = null;
       }
       if (interpreter == null) {
@@ -178,8 +181,9 @@ class ModelInferenceService {
             ..threads = 4
             ..useNnApiForAndroid = true;
           interpreter = Interpreter.fromBuffer(init.modelBytes, options: options);
-          debugPrint('[Inference] isolate内NNAPI加速已启用');
-        } catch (_) {
+          backend = 'NNAPI';
+        } catch (e) {
+          debugPrint('[Inference] NNAPI 不可用，降级: $e');
           interpreter = null;
         }
       }
@@ -187,7 +191,8 @@ class ModelInferenceService {
         init.modelBytes,
         options: InterpreterOptions()..threads = 4,
       );
-      debugPrint('[Inference] isolate内CPU多线程推理');
+      debugPrint('[Inference] 兼容性测试结果：推理后端=$backend '
+          '(优先级 GPU > NNAPI > CPU，模型 ${init.modelBytes.lengthInBytes ~/ 1024} KB)');
 
       final numClasses = interpreter.getOutputTensor(0).shape.last;
       final output = [List<double>.filled(numClasses, 0)];
@@ -209,6 +214,10 @@ class ModelInferenceService {
 
       final port = ReceivePort();
       init.replyPort.send(_Ready(port.sendPort));
+      // 单帧推理耗时统计：前3帧逐帧打印，之后每20帧打印一次均值，
+      // 用于真机性能取证（adb logcat -s flutter），避免每帧刷屏
+      var frames = 0;
+      var sumMs = 0.0;
       port.listen((msg) {
         if (msg is! _Request) return;
         try {
@@ -223,7 +232,17 @@ class ModelInferenceService {
             px[1] = rgb[o + 1] / 255.0;
             px[2] = rgb[o + 2] / 255.0;
           }
+          final sw = Stopwatch()..start();
           interpreter!.run(input, output);
+          sw.stop();
+          final ms = sw.elapsedMicroseconds / 1000.0;
+          frames++;
+          sumMs += ms;
+          if (frames <= 3 || frames % 20 == 0) {
+            final avg = (sumMs / frames).toStringAsFixed(1);
+            debugPrint('[Inference] 后端=$backend 第$frames帧 '
+                '${ms.toStringAsFixed(1)}ms 均值${avg}ms');
+          }
           final result = _postProcess(output[0]);
           init.replyPort.send(_Reply(msg.id, result));
         } catch (e) {
