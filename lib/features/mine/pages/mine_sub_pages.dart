@@ -1371,6 +1371,15 @@ class VersionInfoPage extends ConsumerWidget {
   List<Widget> _buildUpdateHistory() {
     final histories = [
       {
+        'version': 'v3.13.2',
+        'date': '2026-12-13',
+        'content': [
+          '修复真机识别单帧约 400ms 的输入装箱开销：改用连续 Float32List 直传，推理速度明显提升',
+          '增加 XNNPACK 推理后端回退，优先级为 GPU > NNAPI > XNNPACK > CPU',
+          '识别日志显示实际推理后端与每 20 帧平均耗时，便于真机定位性能问题',
+        ],
+      },
+      {
         'version': 'v3.13.1',
         'date': '2026-12-13',
         'content': [
