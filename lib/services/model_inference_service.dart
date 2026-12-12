@@ -187,30 +187,36 @@ class ModelInferenceService {
           interpreter = null;
         }
       }
+      if (interpreter == null) {
+        // XNNPACK 与 CPU 内核在同一个 .so 内，不依赖 GPU/驱动，
+        // 是 MTK 等机型上最稳的加速路径；失败不影响后续 CPU 回退
+        try {
+          final options = InterpreterOptions()
+            ..threads = 4
+            ..addDelegate(
+                XNNPackDelegate(options: XNNPackDelegateOptions(numThreads: 4)));
+          interpreter = Interpreter.fromBuffer(init.modelBytes, options: options);
+          backend = 'XNNPACK';
+        } catch (e) {
+          debugPrint('[Inference] XNNPACK 不可用，降级: $e');
+          interpreter = null;
+        }
+      }
       interpreter ??= Interpreter.fromBuffer(
         init.modelBytes,
         options: InterpreterOptions()..threads = 4,
       );
       debugPrint('[Inference] 兼容性测试结果：推理后端=$backend '
-          '(优先级 GPU > NNAPI > CPU，模型 ${init.modelBytes.lengthInBytes ~/ 1024} KB)');
+          '(优先级 GPU > NNAPI > XNNPACK > CPU，模型 ${init.modelBytes.lengthInBytes ~/ 1024} KB)');
 
       final numClasses = interpreter.getOutputTensor(0).shape.last;
-      final output = [List<double>.filled(numClasses, 0)];
-      // 输入张量必须匹配模型输入形状[1,size,size,3]：4层嵌套（含batch维）
+      // v2.5.0性能修复：输入必须用连续 Float32List + buffer 直传。
+      // 此前用4层嵌套 List，tflite_flutter 的 convertObjectToBytes 会把每个 float
+      // 逐元素装箱、再 addAll 进 List<int>（320×320×3 共 30.7 万个元素），
+      // 实测真机单帧 380~470ms 几乎全耗在这一步，推理本身只占几十毫秒。
       final size = init.inputSize;
-      final input = List.generate(
-        1,
-        (_) => List.generate(
-          size,
-          (_) => List.generate(
-            size,
-            (_) => List.filled(3, 0.0, growable: false),
-            growable: false,
-          ),
-          growable: false,
-        ),
-        growable: false,
-      );
+      final input = Float32List(size * size * 3);
+      final output = Float32List(numClasses);
 
       final port = ReceivePort();
       init.replyPort.send(_Ready(port.sendPort));
@@ -222,18 +228,12 @@ class ModelInferenceService {
         if (msg is! _Request) return;
         try {
           final rgb = msg.snapshot.toRgbResized(size);
-          final n = size * size;
-          for (var i = 0; i < n; i++) {
-            final row = i ~/ size;
-            final col = i % size;
-            final px = input[0][row][col];
-            final o = i * 3;
-            px[0] = rgb[o] / 255.0;
-            px[1] = rgb[o + 1] / 255.0;
-            px[2] = rgb[o + 2] / 255.0;
+          // rgb 本身就是行主序 NHWC 展开，直接顺序写入即可
+          for (var i = 0; i < input.length; i++) {
+            input[i] = rgb[i] / 255.0;
           }
           final sw = Stopwatch()..start();
-          interpreter!.run(input, output);
+          interpreter!.run(input.buffer, output.buffer);
           sw.stop();
           final ms = sw.elapsedMicroseconds / 1000.0;
           frames++;
@@ -243,7 +243,7 @@ class ModelInferenceService {
             debugPrint('[Inference] 后端=$backend 第$frames帧 '
                 '${ms.toStringAsFixed(1)}ms 均值${avg}ms');
           }
-          final result = _postProcess(output[0]);
+          final result = _postProcess(output);
           init.replyPort.send(_Reply(msg.id, result));
         } catch (e) {
           debugPrint('[Inference] 推理异常: $e');
