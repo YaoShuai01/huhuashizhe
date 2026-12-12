@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../core/theme/app_theme.dart';
 
-/// 闪屏页：Logo居中 + 护花使者团队
+/// 闪屏页：Logo居中 + 云端田哨团队
 ///
 /// 背景与文字用主题语义色，深色模式下不再闪白底。
 class SplashPage extends StatelessWidget {
@@ -25,7 +25,7 @@ class SplashPage extends StatelessWidget {
             ),
             const SizedBox(height: 24),
             Text(
-              '护花使者团队',
+              '云端田哨团队',
               style: TextStyle(
                 fontSize: 16,
                 color: palette.textSecondary,

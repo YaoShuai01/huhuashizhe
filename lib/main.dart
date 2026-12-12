@@ -92,7 +92,7 @@ class _HuHuaShiZheAppState extends ConsumerState<HuHuaShiZheApp> {
       controller: elderCareController,
       child: _UpdateChecker(
         child: MaterialApp.router(
-          title: '护花使者',
+          title: '云端田哨',
           debugShowCheckedModeBanner: false,
           theme: AppTheme.lightTheme,
           darkTheme: AppTheme.darkTheme,

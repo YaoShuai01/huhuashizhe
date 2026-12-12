@@ -60,7 +60,7 @@ void main() {
         // 验证Logo图片存在
         expect(find.byType(Image), findsOneWidget);
         // 验证文字
-        expect(find.text('护花使者团队'), findsOneWidget);
+        expect(find.text('云端田哨团队'), findsOneWidget);
         // 图片和文字居中
         expect(find.byType(Center), findsOneWidget);
       });

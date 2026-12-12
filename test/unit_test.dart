@@ -629,8 +629,8 @@ void main() {
       });
 
       test('appName正确', () {
-        const appName = '护花使者';
-        expect(appName, '护花使者');
+        const appName = '云端田哨';
+        expect(appName, '云端田哨');
         expect(appName.length, 4);
         expect(appName.isNotEmpty, true);
       });
