@@ -124,37 +124,28 @@ def main():
         im.set_clip_path(clip)
         axz.add_patch(Circle((0.5, 0.5), 0.487, transform=axz.transAxes,
                              facecolor="none", edgecolor="white", lw=3.2))
-        fig.text(cx, 0.360 - r_y - 0.030, f"放大 10 倍 · {cap}", color="white",
-                 fontsize=12, fontweight="bold", ha="center", va="center",
+        fig.text(cx, 0.360 - r_y - 0.032, cap, color="white",
+                 fontsize=15, fontweight="bold", ha="center", va="center",
                  zorder=9,
-                 bbox=dict(boxstyle="round,pad=0.28", facecolor=tint,
+                 bbox=dict(boxstyle="round,pad=0.32", facecolor=tint,
                            edgecolor="none", alpha=0.92))
 
     # ---------------- 底部数字 ----------------
     fig.patches.append(Rectangle((0, 0), 1, 0.150, transform=fig.transFigure,
                                  facecolor="black", alpha=0.55,
                                  edgecolor="none", zorder=7))
-    fig.text(0.034, 0.098, "边缘起伏", color="#D7E7DD", fontsize=13, va="center",
+    fig.text(0.034, 0.104, "边缘起伏", color="#D7E7DD", fontsize=15, va="center",
              zorder=8)
-    fig.text(0.034, 0.052, f"只剩 {RATIO * 100:.0f}%", color="white", fontsize=26,
+    fig.text(0.034, 0.048, f"只剩 {RATIO * 100:.0f}%", color="white", fontsize=32,
              fontweight="bold", va="center", zorder=8)
-    fig.text(0.220, 0.052, f"（{N_PAIRS} 对图实测中位数）", color="#BFD4C7",
-             fontsize=11, va="center", zorder=8)
 
-    fig.text(0.420, 0.098, "识别准确率", color="#D7E7DD", fontsize=13, va="center",
+    fig.text(0.440, 0.104, "识别准确率", color="#D7E7DD", fontsize=15, va="center",
              zorder=8)
-    fig.text(0.420, 0.052, f"{ACC_CLEAR:.2f}%", color="#8FE0AE", fontsize=24,
+    fig.text(0.440, 0.048, f"{ACC_CLEAR:.2f}%", color="#8FE0AE", fontsize=28,
              fontweight="bold", va="center", zorder=8)
-    fig.text(0.512, 0.052, "→", color="white", fontsize=20, va="center", zorder=8)
-    fig.text(0.536, 0.052, f"{ACC_DEG:.2f}%", color="#FF9E90", fontsize=24,
+    fig.text(0.552, 0.048, "→", color="white", fontsize=22, va="center", zorder=8)
+    fig.text(0.578, 0.048, f"{ACC_DEG:.2f}%", color="#FF9E90", fontsize=28,
              fontweight="bold", va="center", zorder=8)
-    fig.text(0.664, 0.052, f"掉 {ACC_CLEAR - ACC_DEG:.1f} 个点", color="#FFD3CC",
-             fontsize=12, fontweight="bold", va="center", zorder=8)
-
-    fig.text(0.966, 0.098, "模型没变笨", color="white", fontsize=15,
-             fontweight="bold", ha="right", va="center", zorder=8)
-    fig.text(0.966, 0.052, "是画面先糊了", color="#D7E7DD", fontsize=12,
-             ha="right", va="center", zorder=8)
 
     out = OUT / "图传模糊报告图.png"
     OUT.mkdir(parents=True, exist_ok=True)

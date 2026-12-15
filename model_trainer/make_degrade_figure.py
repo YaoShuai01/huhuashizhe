@@ -62,29 +62,27 @@ def main():
     fig = plt.figure(figsize=(12.8, 7.2), dpi=200, facecolor=BG)
 
     # ---------------- 标题 ----------------
-    fig.text(0.045, 0.930, "把图传的损伤搬进训练集", color=INK, fontsize=26,
+    fig.text(0.045, 0.925, "把图传的损伤搬进训练集", color=INK, fontsize=28,
              fontweight="bold", va="center")
-    fig.text(0.045, 0.878, "同一片番茄早疫病叶，依次走一遍下采样 → 模糊 → 压缩",
-             color=SUB, fontsize=13, va="center")
-    fig.patches.append(Rectangle((0.045, 0.845), 0.075, 0.006,
+    fig.patches.append(Rectangle((0.045, 0.878), 0.085, 0.008,
                                  transform=fig.transFigure, facecolor=GREEN,
                                  edgecolor="none", zorder=3))
 
     # ---------------- 胶片条 ----------------
     panes = [
-        ("01", "原图", "清晰验证集里就是这样", GREEN_D),
-        ("02", "分辨率不足", f"缩到 {SCALE:.1f} 再放大", GOLD),
-        ("03", "低通变糊", f"高斯模糊 σ = {SIGMA:.1f}", RED),
-        ("04", "编码损伤", f"JPEG 质量 {JPEG_Q} ≈ 图传画面", RED),
+        ("01", "原图", GREEN_D),
+        ("02", f"缩到 {SCALE:.1f}", GOLD),
+        ("03", f"模糊 σ{SIGMA:.1f}", RED),
+        ("04", f"JPEG {JPEG_Q}", RED),
     ]
-    side = 0.205
-    gap = 0.023
-    x0, y0 = 0.045, 0.415
-    for i, (num, title, note, tint) in enumerate(panes):
+    side = 0.215
+    gap = 0.022
+    x0, y0 = 0.045, 0.375
+    for i, (num, title, tint) in enumerate(panes):
         cx = x0 + i * (side + gap)
-        fig.text(cx, 0.832, num, color=tint, fontsize=15, fontweight="bold",
+        fig.text(cx, 0.800, num, color=tint, fontsize=18, fontweight="bold",
                  va="center")
-        fig.text(cx + 0.033, 0.832, title, color=INK, fontsize=14,
+        fig.text(cx + 0.038, 0.800, title, color=INK, fontsize=17,
                  fontweight="bold", va="center")
         ax = fig.add_axes([cx, y0, side, side * 12.8 / 7.2])
         ax.set_zorder(5)
@@ -94,45 +92,35 @@ def main():
         for s in ax.spines.values():
             s.set_color(EDGE)
             s.set_linewidth(1.0)
-        fig.text(cx, y0 - 0.028, note, color=SUB, fontsize=10.5, va="center")
         if i:
             fig.patches.append(FancyArrowPatch(
-                (cx - gap + 0.002, y0 + 0.090), (cx - 0.002, y0 + 0.090),
-                arrowstyle="-|>", mutation_scale=13, linewidth=1.8,
+                (cx - gap + 0.002, y0 + 0.100), (cx - 0.002, y0 + 0.100),
+                arrowstyle="-|>", mutation_scale=15, linewidth=2.0,
                 color="#A9BDB1", transform=fig.transFigure, zorder=8))
 
     # ---------------- 数据条 ----------------
-    fig.patches.append(Rectangle((0.030, 0.105), 0.940, 0.205,
+    fig.patches.append(Rectangle((0.030, 0.080), 0.940, 0.235,
                                  transform=fig.transFigure, facecolor=GREEN_L,
                                  edgecolor="none", zorder=2))
-    fig.text(0.055, 0.268, f"{N_RAW:,}", color=INK, fontsize=30,
+    fig.text(0.055, 0.240, f"{N_RAW:,}", color=INK, fontsize=36,
              fontweight="bold", va="center", zorder=4)
-    fig.text(0.055, 0.212, "原始训练图", color=SUB, fontsize=11.5, va="center",
+    fig.text(0.055, 0.150, "原始训练图", color=SUB, fontsize=15, va="center",
              zorder=4)
-    fig.text(0.055, 0.152, "PlantVillage", color="#93A79B", fontsize=10,
-             va="center", zorder=4)
 
     fig.patches.append(FancyArrowPatch(
-        (0.235, 0.205), (0.345, 0.205), arrowstyle="-|>", mutation_scale=18,
-        linewidth=2.2, color=GREEN, transform=fig.transFigure, zorder=5))
-    fig.text(0.290, 0.240, "每张再加 2 个退化副本", color=GREEN_D, fontsize=11,
+        (0.235, 0.195), (0.340, 0.195), arrowstyle="-|>", mutation_scale=20,
+        linewidth=2.4, color=GREEN, transform=fig.transFigure, zorder=5))
+    fig.text(0.288, 0.245, "每张加 2 个糊版", color=GREEN_D, fontsize=15,
              ha="center", va="center", fontweight="bold", zorder=4)
 
-    fig.text(0.375, 0.268, f"{N_AUG:,}", color=GREEN_D, fontsize=30,
+    fig.text(0.370, 0.240, f"{N_AUG:,}", color=GREEN_D, fontsize=36,
              fontweight="bold", va="center", zorder=4)
-    fig.text(0.375, 0.212, "加副本后的训练集", color=SUB, fontsize=11.5,
+    fig.text(0.370, 0.150, "训练集", color=SUB, fontsize=15, va="center", zorder=4)
+
+    fig.text(0.700, 0.240, "标签一个没改", color=INK, fontsize=18,
+             fontweight="bold", va="center", zorder=4)
+    fig.text(0.700, 0.150, "只是多了同一张图的糊版", color=SUB, fontsize=15,
              va="center", zorder=4)
-    fig.text(0.375, 0.152, "标签一个没改", color=RED, fontsize=11.5,
-             fontweight="bold", va="center", zorder=4)
-
-    fig.text(0.700, 0.245, "多出来的是同一张图的糊版", color=INK,
-             fontsize=14, fontweight="bold", va="center", zorder=4)
-    fig.text(0.700, 0.180, "分布从“只有清晰图”挪到“清晰 + 图传”", color=SUB,
-             fontsize=11.5, va="center", zorder=4)
-
-    # 底注
-    fig.text(0.045, 0.052, f"验证集固定用 scale={SCALE} · σ={SIGMA} · JPEG {JPEG_Q}，与训练同参",
-             color="#93A79B", fontsize=10.5, va="center")
 
     out = OUT / "退化增强报告图.png"
     OUT.mkdir(parents=True, exist_ok=True)
