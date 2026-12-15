@@ -138,6 +138,8 @@ def main():
              zorder=8)
     fig.text(0.034, 0.048, f"只剩 {RATIO * 100:.0f}%", color="white", fontsize=32,
              fontweight="bold", va="center", zorder=8)
+    fig.text(0.210, 0.048, f"{N_PAIRS} 对图的中位数", color="#BFD4C7", fontsize=13,
+             va="center", zorder=8)
 
     fig.text(0.440, 0.104, "识别准确率", color="#D7E7DD", fontsize=15, va="center",
              zorder=8)
@@ -146,6 +148,11 @@ def main():
     fig.text(0.552, 0.048, "→", color="white", fontsize=22, va="center", zorder=8)
     fig.text(0.578, 0.048, f"{ACC_DEG:.2f}%", color="#FF9E90", fontsize=28,
              fontweight="bold", va="center", zorder=8)
+
+    fig.text(0.966, 0.104, "同一模型 · 同一输入尺寸", color="#D7E7DD", fontsize=13,
+             ha="right", va="center", zorder=8)
+    fig.text(0.966, 0.048, "只换了画面清晰度", color="white", fontsize=15,
+             fontweight="bold", ha="right", va="center", zorder=8)
 
     out = OUT / "图传模糊报告图.png"
     OUT.mkdir(parents=True, exist_ok=True)
