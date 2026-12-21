@@ -7,6 +7,7 @@ import '../../../core/theme/app_theme.dart';
 import '../../../services/ai_chat_service.dart';
 import '../../../services/ai_suggestion_worker.dart';
 import '../../../services/growth_record_store.dart';
+import '../../../services/voice_service.dart';
 import '../../../services/ys_image_store.dart';
 import '../widgets/zoomable_image_viewer.dart';
 
@@ -449,13 +450,44 @@ class _AiSuggestionDialogState extends State<_AiSuggestionDialog> {
         _record = _store.getById(_record.id) ?? _record;
       });
       widget.onReload();
+      // 本次新生成的AI建议自动语音播报
+      final suggestion = _record.aiSuggestion ?? '';
+      if (suggestion.isNotEmpty) {
+        unawaited(VoiceService.instance.speakAiReply(suggestion));
+      }
     }
+  }
+
+  /// 流式回答的待播语句缓冲
+  final StringBuffer _speechBuffer = StringBuffer();
+
+  /// 边生成边播报：遇到句末标点或累计 40 字，就先读已经出现的内容
+  void _speakStreamChunk(String chunk) {
+    _speechBuffer.write(chunk);
+    final text = _speechBuffer.toString();
+    var cut = -1;
+    for (var i = 0; i < text.length; i++) {
+      if ('。！？；!?;\n'.contains(text[i])) cut = i;
+    }
+    if (cut < 0) {
+      if (text.length < 40) return;
+      _speechBuffer.clear();
+      VoiceService.instance
+          .speakAiStreamChunk(AiChatService.stripMarkdown(text));
+      return;
+    }
+    final ready = AiChatService.stripMarkdown(text.substring(0, cut + 1));
+    _speechBuffer
+      ..clear()
+      ..write(text.substring(cut + 1));
+    VoiceService.instance.speakAiStreamChunk(ready);
   }
 
   Future<void> _send() async {
     final question = _input.text.trim();
     if (question.isEmpty || _streaming) return;
     _input.clear();
+    _speechBuffer.clear();
     setState(() {
       _streaming = true;
       _streamBuffer = '';
@@ -464,6 +496,8 @@ class _AiSuggestionDialogState extends State<_AiSuggestionDialog> {
       if (!mounted) return;
       setState(() => _streamBuffer += chunk);
       _scrollChatToBottom();
+      // 边出字边播报，不必等整段回答结束
+      _speakStreamChunk(chunk);
     }
     if (mounted) {
       setState(() {
@@ -473,6 +507,13 @@ class _AiSuggestionDialogState extends State<_AiSuggestionDialog> {
       });
       widget.onReload();
       _scrollChatToBottom();
+      // 播报流式末尾尚未成句的剩余内容
+      final tail = _speechBuffer.toString().trim();
+      _speechBuffer.clear();
+      if (tail.isNotEmpty) {
+        VoiceService.instance
+            .speakAiStreamChunk(AiChatService.stripMarkdown(tail));
+      }
     }
   }
 
@@ -490,6 +531,8 @@ class _AiSuggestionDialogState extends State<_AiSuggestionDialog> {
 
   @override
   void dispose() {
+    // 关闭对话框时停止播报
+    unawaited(VoiceService.instance.stop());
     _input.dispose();
     super.dispose();
   }
@@ -538,6 +581,33 @@ class _AiSuggestionDialogState extends State<_AiSuggestionDialog> {
                     child: Text('AI处理建议',
                         style: TextStyle(
                             fontSize: 16, fontWeight: FontWeight.w600)),
+                  ),
+                  // 语音播报中显示暂停/继续按钮
+                  ValueListenableBuilder<bool>(
+                    valueListenable: VoiceService.instance.speaking,
+                    builder: (context, speaking, _) {
+                      if (!speaking) return const SizedBox.shrink();
+                      return ValueListenableBuilder<bool>(
+                        valueListenable: VoiceService.instance.paused,
+                        builder: (context, paused, _) => IconButton(
+                          tooltip: paused ? '继续播报' : '暂停播报',
+                          icon: Icon(
+                            paused
+                                ? Icons.play_circle_outline
+                                : Icons.pause_circle_outline,
+                            size: 22,
+                            color: AppColors.primary,
+                          ),
+                          onPressed: () {
+                            if (paused) {
+                              unawaited(VoiceService.instance.resume());
+                            } else {
+                              unawaited(VoiceService.instance.pause());
+                            }
+                          },
+                        ),
+                      );
+                    },
                   ),
                   IconButton(
                     icon: const Icon(Icons.close, size: 22),
