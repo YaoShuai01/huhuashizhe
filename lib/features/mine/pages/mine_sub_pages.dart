@@ -1373,6 +1373,16 @@ class VersionInfoPage extends ConsumerWidget {
   List<Widget> _buildUpdateHistory() {
     final histories = [
       {
+        'version': 'v3.13.6',
+        'date': '2026-12-21',
+        'content': [
+          '病虫害诊断 AI 问答每条回答下方新增复制、播放/暂停、声音开关三个按钮，播放中按钮变绿，暂停后可继续播放',
+          '边生成边播报与对应消息的按钮状态同步，移除标题栏的全局暂停按钮',
+          '首页 AI 助手的朗读按钮改为播放/暂停，新增喇叭按钮统一控制声音开关',
+          '静音状态下点击播放会自动打开声音，关闭问答弹窗自动停止播报',
+        ],
+      },
+      {
         'version': 'v3.13.5',
         'date': '2026-12-21',
         'content': [
