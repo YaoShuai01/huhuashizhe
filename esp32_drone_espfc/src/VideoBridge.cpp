@@ -21,9 +21,12 @@
 
 #define VB_UDP_PORT  8889
 #define VB_SEG_MAX   1400
-// GOP=1 时每帧都是 IDR（1280x960 约 12-40KB = 9-29 段），
-// 队列必须能吃下 2 帧突发，否则 IDR 被截断 → 整帧作废
-#define VB_TXQ_LEN   64
+// GOP=1 时每帧都是 IDR（1280x960 约 12-40KB = 9-29 段）。
+// 现在是 P4 直连 AP 推 UDP 5000，不再经 STM32/S3 的 USB 桥，这个队列
+// 只在旧 USB 图传链路用得上；64 段约 90KB 内部 RAM，会把飞控 AP 的
+// lwIP/WiFi 转发内存挤到 4-18KB（实测 150 包/s 只转发 44 包/s）。
+// 降到 8 段（约 11KB），省 ~80KB 给 AP 转发。
+#define VB_TXQ_LEN   8
 #define VB_PEER_TTL  3000   // 手机 3 秒没发订阅就停发视频
 
 // 18 字节分片头：'H''V' 0x03 | seq(4) | idx(2) | cnt(2) | nal_len(4) | seg_len(2) | 0
