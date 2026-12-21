@@ -5,6 +5,7 @@ import 'package:go_router/go_router.dart';
 
 import '../../../core/accessibility/elder_care_reader.dart';
 import '../../../core/theme/app_theme.dart';
+import '../../../services/voice_service.dart';
 import '../data/booking_orders.dart';
 import '../data/booking_role.dart';
 import '../widgets/booking_role_switch.dart';
@@ -49,6 +50,12 @@ class _PilotWorkbenchPageState extends State<PilotWorkbenchPage> {
     );
     if (confirmed != true || !mounted) return;
     _store.accept(order.id);
+    // 接单成功后语音播报当前接单总数，飞手作业时无需看屏幕
+    VoiceService.instance.speak(
+      '您已成功接单，现接${_store.acceptedOrders.length}单',
+      dedupKey: 'booking_accepted_${order.id}',
+      dedup: const Duration(seconds: 3),
+    );
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
       ..showSnackBar(

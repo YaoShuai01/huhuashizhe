@@ -139,20 +139,40 @@ void main() {
       const Offset(0, -200),
     );
 
-    // 默认单价 8 元/亩，50 亩 → 400 元
+    // 默认单价 8 元/亩，50 亩 → 400 元，固定两位小数
     await tester.enterText(
       find.widgetWithText(TextFormField, '作业面积（亩）'),
       '50',
     );
     await tester.pump();
-    expect(find.text('￥400'), findsOneWidget);
+    expect(find.text('￥400.00'), findsOneWidget);
 
     await tester.enterText(
       find.widgetWithText(TextFormField, '按亩单价（元/亩）'),
       '10',
     );
     await tester.pump();
-    expect(find.text('￥500'), findsOneWidget);
+    expect(find.text('￥500.00'), findsOneWidget);
+
+    // 小数面积：4.5 亩 × 8 元/亩 → 36.00 元
+    await tester.enterText(
+      find.widgetWithText(TextFormField, '按亩单价（元/亩）'),
+      '8',
+    );
+    await tester.enterText(
+      find.widgetWithText(TextFormField, '作业面积（亩）'),
+      '4.5',
+    );
+    await tester.pump();
+    expect(find.text('￥36.00'), findsOneWidget);
+
+    // 浮点误差场景：0.3 亩 × 8 元/亩 → 2.40 元，而不是 2.4000000004
+    await tester.enterText(
+      find.widgetWithText(TextFormField, '作业面积（亩）'),
+      '0.3',
+    );
+    await tester.pump();
+    expect(find.text('￥2.40'), findsOneWidget);
   });
 
   testWidgets('飞手列表支持距离与评分的升序降序', (tester) async {
