@@ -1371,6 +1371,15 @@ class VersionInfoPage extends ConsumerWidget {
   List<Widget> _buildUpdateHistory() {
     final histories = [
       {
+        'version': 'v3.13.4',
+        'date': '2026-12-21',
+        'content': [
+          '病虫害记录 AI 问答支持边生成边语音播报，按句末标点自动分句，不用等整段结束',
+          '播报中标题栏可暂停/继续，暂停后新句子排队不打断，关闭对话框自动停止',
+          '无标点时累计 40 字先播，末尾残句自动补播，朗读前自动去除 Markdown 标记',
+        ],
+      },
+      {
         'version': 'v3.13.3',
         'date': '2026-12-21',
         'content': [
