@@ -1,8 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:permission_handler/permission_handler.dart';
 
 import '../../../core/accessibility/elder_care_reader.dart';
 import '../../../core/theme/app_theme.dart';
+import '../../../services/gps_location_service.dart';
+import '../../../services/voice_service.dart';
 import '../data/booking_orders.dart';
 import '../data/booking_role.dart';
 import '../widgets/booking_role_switch.dart';
@@ -52,6 +55,12 @@ class _BookingPageState extends State<BookingPage> {
   bool _ratingAscending = false;
   DateTime _date = DateTime.now().add(const Duration(days: 1));
 
+  /// 是否正在定位
+  bool _locating = false;
+
+  /// 定位是否失败，失败时提示手动填写
+  bool _locateFailed = false;
+
   /// 按当前排序字段与方向排列的飞手列表
   List<_Pilot> get _sortedPilots {
     final pilots = [..._pilots];
@@ -81,6 +90,51 @@ class _BookingPageState extends State<BookingPage> {
     }
     _areaCtrl.text = widget.initialArea?.trim() ?? '';
     _addressCtrl.text = widget.initialLocation?.trim() ?? '';
+    if (_addressCtrl.text.isEmpty) {
+      // 进入页面自动定位，省去老人手动填写作业地点
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _locateAddress();
+      });
+    }
+  }
+
+  /// 定位获取作业地点：GPS 定位后逆地理编码成文字地址。
+  /// 失败时保留输入框可手动填写，不影响提交。
+  Future<void> _locateAddress() async {
+    if (_locating) return;
+    setState(() => _locating = true);
+    String? address;
+    try {
+      final permission = await Permission.locationWhenInUse.request();
+      if (permission.isGranted ||
+          permission.isLimited ||
+          permission.isProvisional) {
+        var gps = await GpsLocationService.getCurrentLocation();
+        if (gps == null) {
+          // 首次授权后系统可能还没有定位结果，稍后再取一次
+          await Future<void>.delayed(const Duration(seconds: 2));
+          gps = await GpsLocationService.getCurrentLocation();
+        }
+        if (gps != null) {
+          address =
+              (await GpsLocationService.reverseGeocode(gps.lat, gps.lng))
+                  ?.trim();
+        }
+      }
+    } catch (_) {
+      address = null;
+    }
+    if (!mounted) return;
+    setState(() {
+      _locating = false;
+      final text = address;
+      if (text != null && text.isNotEmpty) {
+        _addressCtrl.text = text;
+        _locateFailed = false;
+      } else {
+        _locateFailed = true;
+      }
+    });
   }
 
   @override
@@ -108,10 +162,9 @@ class _BookingPageState extends State<BookingPage> {
   String get _estimatedText {
     final cost = _estimatedCost;
     if (cost == null) return '--';
-    final text = cost == cost.roundToDouble()
-        ? cost.toStringAsFixed(0)
-        : cost.toStringAsFixed(2);
-    return '￥$text';
+    // 金额固定保留两位小数，先按分四舍五入，避免浮点误差
+    final rounded = (cost * 100).round() / 100;
+    return '￥${rounded.toStringAsFixed(2)}';
   }
 
   String get _dateText =>
@@ -156,6 +209,13 @@ class _BookingPageState extends State<BookingPage> {
         note: _noteCtrl.text.trim(),
         createdAt: DateTime.now(),
       ),
+    );
+
+    // 提交成功后语音播报，方便不使用屏幕的老人确认下单结果
+    VoiceService.instance.speak(
+      '您已成功预约下单',
+      dedupKey: 'booking_submitted',
+      dedup: const Duration(seconds: 3),
     );
 
     showDialog<void>(
@@ -355,16 +415,66 @@ class _BookingPageState extends State<BookingPage> {
                   const SizedBox(height: 12),
                   TextFormField(
                     controller: _addressCtrl,
-                    decoration: const InputDecoration(
+                    decoration: InputDecoration(
                       labelText: '作业地点',
-                      hintText: '例如 湖北省荆州市监利市新沟镇 XX 村',
+                      hintText: '点击右侧按钮自动定位',
+                      suffixIcon: IconButton(
+                        tooltip: '自动定位',
+                        onPressed: _locating ? null : _locateAddress,
+                        icon: Icon(
+                          _locating ? Icons.location_searching : Icons.my_location,
+                          color: _locating
+                              ? AppColors.textSecondary
+                              : AppColors.primary,
+                        ),
+                      ),
                     ),
                     validator: (value) {
                       if (value == null || value.trim().isEmpty) {
-                        return '请填写作业地点';
+                        return '请填写作业地点，或点击定位自动获取';
                       }
                       return null;
                     },
+                  ),
+                  const SizedBox(height: 6),
+                  Row(
+                    children: [
+                      Icon(
+                        _locateFailed
+                            ? Icons.info_outline
+                            : Icons.check_circle_outline,
+                        size: 14,
+                        color: _locateFailed
+                            ? AppColors.accent
+                            : AppColors.primary,
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          _locating
+                              ? '正在定位，请稍候…'
+                              : _locateFailed
+                                  ? '定位失败，请手动填写作业地点'
+                                  : '已自动定位，地点不准确可直接修改',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: context.palette.textHint,
+                          ),
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: _locating ? null : _locateAddress,
+                        style: TextButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(horizontal: 6),
+                          minimumSize: const Size(0, 32),
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        ),
+                        child: const Text(
+                          '重新定位',
+                          style: TextStyle(fontSize: 13),
+                        ),
+                      ),
+                    ],
                   ),
                 ],
               ),

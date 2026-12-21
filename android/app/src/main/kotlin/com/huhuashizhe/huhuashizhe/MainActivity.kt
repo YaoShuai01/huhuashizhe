@@ -1198,6 +1198,8 @@ class MainActivity : FlutterActivity() {
 
         override fun onError(error: Int) {
             emitVoice("error", voiceErrorMessage(error))
+            // 出错后释放识别器，避免下次调用一直返回 ERROR_RECOGNIZER_BUSY
+            stopVoiceRecognition()
         }
 
         override fun onResults(results: Bundle?) {

@@ -1337,6 +1337,9 @@ class _FakeVoiceRecognizer implements ForumVoiceRecognizer {
   ForumVoiceStatusHandler? _onStatus;
 
   @override
+  Future<bool> isAvailable() async => true;
+
+  @override
   Future<bool> start({
     required ValueChanged<String> onText,
     required ForumVoiceStatusHandler onStatus,
