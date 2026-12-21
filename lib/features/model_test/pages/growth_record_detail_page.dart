@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../../core/theme/app_theme.dart';
 import '../../../services/ai_chat_service.dart';
@@ -453,13 +454,17 @@ class _AiSuggestionDialogState extends State<_AiSuggestionDialog> {
       // 本次新生成的AI建议自动语音播报
       final suggestion = _record.aiSuggestion ?? '';
       if (suggestion.isNotEmpty) {
-        unawaited(VoiceService.instance.speakAiReply(suggestion));
+        unawaited(VoiceService.instance
+            .speakAiReply(suggestion, key: 'pest-suggestion'));
       }
     }
   }
 
   /// 流式回答的待播语句缓冲
   final StringBuffer _speechBuffer = StringBuffer();
+
+  /// 本轮流式回答对应消息的播放标识
+  String? _streamSpeechKey;
 
   /// 边生成边播报：遇到句末标点或累计 40 字，就先读已经出现的内容
   void _speakStreamChunk(String chunk) {
@@ -472,15 +477,17 @@ class _AiSuggestionDialogState extends State<_AiSuggestionDialog> {
     if (cut < 0) {
       if (text.length < 40) return;
       _speechBuffer.clear();
-      VoiceService.instance
-          .speakAiStreamChunk(AiChatService.stripMarkdown(text));
+      VoiceService.instance.speakAiStreamChunk(
+        AiChatService.stripMarkdown(text),
+        key: _streamSpeechKey,
+      );
       return;
     }
     final ready = AiChatService.stripMarkdown(text.substring(0, cut + 1));
     _speechBuffer
       ..clear()
       ..write(text.substring(cut + 1));
-    VoiceService.instance.speakAiStreamChunk(ready);
+    VoiceService.instance.speakAiStreamChunk(ready, key: _streamSpeechKey);
   }
 
   Future<void> _send() async {
@@ -488,6 +495,8 @@ class _AiSuggestionDialogState extends State<_AiSuggestionDialog> {
     if (question.isEmpty || _streaming) return;
     _input.clear();
     _speechBuffer.clear();
+    // 保存本轮回答的消息标识，播报与消息下方按钮共用
+    _streamSpeechKey = 'pest-chat-${_record.chat.length + 1}';
     setState(() {
       _streaming = true;
       _streamBuffer = '';
@@ -511,9 +520,12 @@ class _AiSuggestionDialogState extends State<_AiSuggestionDialog> {
       final tail = _speechBuffer.toString().trim();
       _speechBuffer.clear();
       if (tail.isNotEmpty) {
-        VoiceService.instance
-            .speakAiStreamChunk(AiChatService.stripMarkdown(tail));
+        VoiceService.instance.speakAiStreamChunk(
+          AiChatService.stripMarkdown(tail),
+          key: _streamSpeechKey,
+        );
       }
+      _streamSpeechKey = null;
     }
   }
 
@@ -544,12 +556,15 @@ class _AiSuggestionDialogState extends State<_AiSuggestionDialog> {
     if (_record.aiSuggestion != null && _record.aiSuggestion!.isNotEmpty) {
       history.add({
         'role': 'assistant',
+        'key': 'pest-suggestion',
         'content': AiChatService.stripMarkdown(_record.aiSuggestion!),
       });
     }
-    for (final c in _record.chat) {
+    for (var i = 0; i < _record.chat.length; i++) {
+      final c = _record.chat[i];
       history.add({
         'role': c['role']?.toString() ?? 'user',
+        'key': 'pest-chat-$i',
         'content':
  AiChatService.stripMarkdown(c['content']?.toString() ?? ''),
       });
@@ -581,33 +596,6 @@ class _AiSuggestionDialogState extends State<_AiSuggestionDialog> {
                     child: Text('AI处理建议',
                         style: TextStyle(
                             fontSize: 16, fontWeight: FontWeight.w600)),
-                  ),
-                  // 语音播报中显示暂停/继续按钮
-                  ValueListenableBuilder<bool>(
-                    valueListenable: VoiceService.instance.speaking,
-                    builder: (context, speaking, _) {
-                      if (!speaking) return const SizedBox.shrink();
-                      return ValueListenableBuilder<bool>(
-                        valueListenable: VoiceService.instance.paused,
-                        builder: (context, paused, _) => IconButton(
-                          tooltip: paused ? '继续播报' : '暂停播报',
-                          icon: Icon(
-                            paused
-                                ? Icons.play_circle_outline
-                                : Icons.pause_circle_outline,
-                            size: 22,
-                            color: AppColors.primary,
-                          ),
-                          onPressed: () {
-                            if (paused) {
-                              unawaited(VoiceService.instance.resume());
-                            } else {
-                              unawaited(VoiceService.instance.pause());
-                            }
-                          },
-                        ),
-                      );
-                    },
                   ),
                   IconButton(
                     icon: const Icon(Icons.close, size: 22),
@@ -642,6 +630,7 @@ class _AiSuggestionDialogState extends State<_AiSuggestionDialog> {
                         return _buildBubble(
                           msg['content']?.toString() ?? '',
                           isAi,
+                          key: msg['key']?.toString(),
                         );
                       },
                     ),
@@ -685,7 +674,7 @@ class _AiSuggestionDialogState extends State<_AiSuggestionDialog> {
     );
   }
 
-  Widget _buildBubble(String text, bool isAi) {
+  Widget _buildBubble(String text, bool isAi, {String? key}) {
     return Align(
       alignment: isAi ? Alignment.centerLeft : Alignment.centerRight,
       child: Container(
@@ -703,13 +692,105 @@ class _AiSuggestionDialogState extends State<_AiSuggestionDialog> {
             bottomRight: Radius.circular(isAi ? 2 : 12),
           ),
         ),
-        child: Text(
-          text,
-          style: TextStyle(
-            fontSize: 13.5,
-            height: 1.5,
-            color: isAi ? context.palette.textPrimary : Colors.white,
-          ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              text,
+              style: TextStyle(
+                fontSize: 13.5,
+                height: 1.5,
+                color: isAi ? context.palette.textPrimary : Colors.white,
+              ),
+            ),
+            // AI回答下方：复制 / 播放暂停 / 喇叭（声音开关）
+            if (isAi && key != null) _aiActions(key, text),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// 每条AI回答下方的操作按钮：复制、播放/暂停、喇叭
+  Widget _aiActions(String key, String text) {
+    return ValueListenableBuilder<String?>(
+      valueListenable: VoiceService.instance.activeKey,
+      builder: (context, activeKey, _) {
+        return ValueListenableBuilder<bool>(
+          valueListenable: VoiceService.instance.speaking,
+          builder: (context, speaking, _) {
+            return ValueListenableBuilder<bool>(
+              valueListenable: VoiceService.instance.paused,
+              builder: (context, paused, _) {
+                final active = activeKey == key && speaking;
+                final playing = active && !paused;
+                final activeColor = const Color(0xFF1B9C4B);
+                return Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    _aiActionIcon(
+                      icon: Icons.copy_rounded,
+                      tooltip: '复制',
+                      onTap: () {
+                        Clipboard.setData(ClipboardData(text: text));
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(
+                            content: Text('已复制到剪贴板'),
+                            duration: Duration(seconds: 1),
+                            behavior: SnackBarBehavior.floating,
+                            width: 160,
+                          ),
+                        );
+                      },
+                    ),
+                    const SizedBox(width: 14),
+                    _aiActionIcon(
+                      icon: playing
+                          ? Icons.pause_circle_filled_rounded
+                          : Icons.play_circle_fill_rounded,
+                      tooltip: playing
+                          ? '暂停播放'
+                          : (active ? '继续播放' : '播放'),
+                      color: active ? activeColor : null,
+                      onTap: () => VoiceService.instance
+                          .toggleAiMessage(key, text),
+                    ),
+                    const SizedBox(width: 14),
+                    ValueListenableBuilder<bool>(
+                      valueListenable: VoiceService.instance.muted,
+                      builder: (context, muted, _) => _aiActionIcon(
+                        icon: muted
+                            ? Icons.volume_off_rounded
+                            : Icons.volume_up_rounded,
+                        tooltip: muted ? '打开声音' : '关闭声音',
+                        color: muted ? const Color(0xFFD9534F) : null,
+                        onTap: VoiceService.instance.toggleMute,
+                      ),
+                    ),
+                  ],
+                );
+              },
+            );
+          },
+        );
+      },
+    );
+  }
+
+  Widget _aiActionIcon({
+    required IconData icon,
+    required String tooltip,
+    required VoidCallback onTap,
+    Color? color,
+  }) {
+    return Tooltip(
+      message: tooltip,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(4),
+        child: Padding(
+          padding: const EdgeInsets.all(2),
+          child: Icon(icon, size: 18, color: color ?? context.palette.textHint),
         ),
       ),
     );

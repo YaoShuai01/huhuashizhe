@@ -273,9 +273,38 @@ class _AiChatPageState extends ConsumerState<AiChatPage> {
                   }),
                   if (!isUser) ...[
                     const SizedBox(width: 4),
-                    _actionButton(Icons.volume_up, '朗读', () {
-                      VoiceService.instance.speakAiReply(msg.content);
-                    }),
+                    // 播放 / 暂停（播放中显示绿色）
+                    ValueListenableBuilder<String?>(
+                      valueListenable: VoiceService.instance.activeKey,
+                      builder: (context, activeKey, _) {
+                        return ValueListenableBuilder<bool>(
+                          valueListenable: VoiceService.instance.speaking,
+                          builder: (context, speaking, _) {
+                            return ValueListenableBuilder<bool>(
+                              valueListenable: VoiceService.instance.paused,
+                              builder: (context, paused, _) {
+                                final key = 'home-$index';
+                                final active = activeKey == key && speaking;
+                                final playing = active && !paused;
+                                return _actionButton(
+                                  playing
+                                      ? Icons.pause_circle_filled_rounded
+                                      : Icons.play_circle_fill_rounded,
+                                  playing
+                                      ? '暂停播放'
+                                      : (active ? '继续播放' : '播放'),
+                                  () => VoiceService.instance
+                                      .toggleAiMessage(key, msg.content),
+                                  color: active
+                                      ? const Color(0xFF1B9C4B)
+                                      : null,
+                                );
+                              },
+                            );
+                          },
+                        );
+                      },
+                    ),
                     const SizedBox(width: 4),
                     _actionButton(Icons.refresh, '重新回答', () {
                       final state = ref.read(aiChatProvider);
@@ -287,6 +316,19 @@ class _AiChatPageState extends ConsumerState<AiChatPage> {
                         }
                       }
                     }),
+                    const SizedBox(width: 4),
+                    // 喇叭：控制声音有无
+                    ValueListenableBuilder<bool>(
+                      valueListenable: VoiceService.instance.muted,
+                      builder: (context, muted, _) => _actionButton(
+                        muted
+                            ? Icons.volume_off_rounded
+                            : Icons.volume_up_rounded,
+                        muted ? '打开声音' : '关闭声音',
+                        VoiceService.instance.toggleMute,
+                        color: muted ? const Color(0xFFD9534F) : null,
+                      ),
+                    ),
                   ],
                 ],
               ),
@@ -297,13 +339,14 @@ class _AiChatPageState extends ConsumerState<AiChatPage> {
     );
   }
 
-  Widget _actionButton(IconData icon, String tooltip, VoidCallback onTap) {
+  Widget _actionButton(IconData icon, String tooltip, VoidCallback onTap,
+      {Color? color}) {
     return InkWell(
       onTap: onTap,
       borderRadius: BorderRadius.circular(4),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-        child: Icon(icon, size: 14, color: context.palette.textHint),
+        child: Icon(icon, size: 14, color: color ?? context.palette.textHint),
       ),
     );
   }

@@ -47,6 +47,12 @@ class VoiceService {
   /// 是否处于暂停状态（供界面切换「暂停/继续」）
   final ValueNotifier<bool> paused = ValueNotifier<bool>(false);
 
+  /// 当前正在播报的消息标识（用于每条消息的播放/暂停按钮）
+  final ValueNotifier<String?> activeKey = ValueNotifier<String?>(null);
+
+  /// 声音开关（喇叭）：默认开启，关闭后 AI 朗读静音
+  final ValueNotifier<bool> muted = ValueNotifier<bool>(false);
+
   Future<bool>? _initFuture;
   bool _available = false;
   bool _enabled = true;
@@ -177,10 +183,12 @@ class VoiceService {
   }
 
   /// 逐句朗读 AI 流式回复：按到达顺序排队，不压缩、不打断前一句
-  void speakAiStreamChunk(String text) {
-    if (!_enabled || !aiReplyEnabled) return;
+  /// [key] 标记这条回复，供消息下方的播放/暂停按钮识别
+  void speakAiStreamChunk(String text, {String? key}) {
+    if (!_enabled || !aiReplyEnabled || muted.value) return;
     final content = text.trim();
     if (content.isEmpty) return;
+    if (key != null) activeKey.value = key;
     speak(
       content,
       priority: VoicePriority.chat,
@@ -229,6 +237,7 @@ class VoiceService {
         } else {
           speaking.value = false;
           paused.value = false;
+          activeKey.value = null;
         }
       }
     }
@@ -264,15 +273,61 @@ class VoiceService {
   /// 朗读 AI 助手回复（受“语音播报”和“朗读AI回复”两个开关控制）
   ///
   /// 普通回复（200 字以内）完整朗读；超长内容截断并提示查看屏幕。
-  Future<void> speakAiReply(String text) async {
-    if (!_enabled || !aiReplyEnabled) return;
+  /// [key] 标记这条回复，供消息下方的播放/暂停按钮识别。
+  Future<void> speakAiReply(String text, {String? key}) async {
+    if (!_enabled || !aiReplyEnabled || muted.value) return;
     final content = condenseForSpeech(text, maxChars: 300);
     if (content.isEmpty) return;
+    if (key != null) activeKey.value = key;
     speak(
       content,
       priority: VoicePriority.chat,
       dedup: const Duration(seconds: 2),
     );
+  }
+
+  /// 单条消息的播放/暂停切换（消息下方的播放按钮）
+  ///
+  /// - 正在播这条：暂停；已暂停：继续；已播完：从头播放
+  /// - 播的是别的消息：停止后从头播放本条
+  /// - 静音状态下点击会自动打开声音再播放
+  Future<void> toggleAiMessage(String key, String text) async {
+    if (!_enabled || !aiReplyEnabled) return;
+    if (muted.value) muted.value = false;
+
+    if (activeKey.value == key) {
+      if (_paused) {
+        await resume();
+        return;
+      }
+      if (_draining || _queue.isNotEmpty) {
+        await pause();
+        return;
+      }
+    }
+
+    // 切换到本条消息：停止当前播报，从头朗读
+    await stop();
+    activeKey.value = key;
+    final content = condenseForSpeech(text, maxChars: 300);
+    if (content.isEmpty) {
+      activeKey.value = null;
+      return;
+    }
+    speak(
+      content,
+      priority: VoicePriority.chat,
+      dedup: Duration.zero,
+      replaceSamePriority: true,
+    );
+  }
+
+  /// 切换声音开关（喇叭按钮）
+  Future<void> toggleMute() async {
+    muted.value = !muted.value;
+    if (muted.value) {
+      await stop();
+    }
   }
 
   /// 朗读屏幕文字（老年关怀模式）
@@ -302,6 +357,7 @@ class VoiceService {
     _pausedItem = null;
     paused.value = false;
     speaking.value = false;
+    activeKey.value = null;
     try {
       await _tts.stop();
     } catch (_) {}
