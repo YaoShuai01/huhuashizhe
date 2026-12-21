@@ -177,18 +177,25 @@ static void flightLogTick(uint32_t now)
 
   if (armed && !g_logOpen)
   {
-    // 只保留最近 3 份飞行日志：开录前把更旧的都删掉，防止分区写满
-    // 导致本次飞行写入失败（0 字节文件，坠机数据全丢）
+    // 只保留最近 3 份"非空"飞行日志：0 字节残留文件不占名额直接删。
+    // 修复：之前按索引从大到小保留 3 个，0 字节的旧残留(030~032)把
+    // 名额占满，导致每次解锁前把最新的真实日志删掉。
     int kept = 0;
     char delPath[32];
-    // 先从新到旧数出最近 3 份（索引大的是新的）
     for (int i = 999; i >= 0; i--)
     {
       snprintf(delPath, sizeof(delPath), "/flight_%03d.csv", i);
-      if (LittleFS.exists(delPath))
+      if (!LittleFS.exists(delPath)) continue;
+      File df = LittleFS.open(delPath, FILE_READ);
+      const bool empty = !df || df.size() == 0;
+      df.close();
+      if (empty || kept >= 3)
+      {
+        LittleFS.remove(delPath);
+      }
+      else
       {
         kept++;
-        if (kept > 3) LittleFS.remove(delPath);
       }
     }
     if (kept > 3)
@@ -317,6 +324,21 @@ static void serialLogHandleLine(const char* line)
     // PID 输出、陀螺、油门、饱和计数），几 KB 就能完成翻机诊断。
     String target = g_serialCmd.substring(5);
     target.trim();
+    // STATS <file> [stride]：stride=N 时每 N 个 2 秒桶只输出一个。
+    // USB 串口实测只有 ~150B/s，整份日志（几十个桶）要读一分多钟并且会
+    // 触发空闲任务看门狗重启；抽样后几秒就能拿到趋势。
+    int stride = 1;
+    {
+      const int sp = target.lastIndexOf(' ');
+      if (sp > 0)
+      {
+        stride = atoi(target.substring(sp + 1).c_str());
+        target = target.substring(0, sp);
+        target.trim();
+      }
+      if (stride < 1) stride = 1;
+      if (stride > 60) stride = 60;
+    }
     videoBridgeSetStatsMute(true);
     videoBridgeSetDumpBoost(true);
     File root = LittleFS.open("/");
@@ -332,9 +354,36 @@ static void serialLogHandleLine(const char* line)
         int c[22];
         int64_t sum[19];
         int mn[4], mx[4];
+        int gmn[2], gmx[2];
         uint32_t bucketStart = 0;
         int rows = 0, sat = 0, buckets = 0;
         bool haveRow = false;
+        // 输出一桶摘要。列定义：
+        //   ms,行数, gx,gxMin,gxMax, gy,gyMin,gyMax, 目标横滚,目标俯仰,
+        //   输出横滚,输出俯仰,输出偏航, 偏航积分, 油门, 高度,
+        //   m0min,m0max,m1min,m1max,m2min,m2max,m3min,m3max, 饱和数
+        // 陀螺加 min/max：振荡时均值恒为 0，只有振幅能看出"摆多大"。
+        // 加输出偏航/偏航积分：用于识别"偏航积分吃掉姿态电机行程"的故障。
+        auto printBucket = [&](bool force) {
+          if (rows <= 0) return;
+          const bool emit = force || stride <= 1 || (buckets % stride) == 0;
+          buckets++;
+          if (!emit) return;
+          printf("S:%u,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d\r\n",
+                 (unsigned)bucketStart, rows,
+                 (int)(sum[0] / rows), gmn[0], gmx[0],
+                 (int)(sum[1] / rows), gmn[1], gmx[1],
+                 (int)(sum[3] / rows), (int)(sum[4] / rows),
+                 (int)(sum[6] / rows), (int)(sum[7] / rows),
+                 (int)(sum[8] / rows), (int)(sum[12] / rows),
+                 (int)(sum[11] / rows), (int)(sum[17] / rows),
+                 mn[0], mx[0], mn[1], mx[1], mn[2], mx[2], mn[3], mx[3], sat);
+          fflush(stdout);
+          // 每个桶都必须让出 CPU：USB 串口实测只有几百 B/s，一行摘要要几百毫秒。
+          // 原来攒 8 个桶才让出一次 = 连续 6 秒以上饿死 CPU0 的空闲任务，
+          // 实测读大日志时必现 task_wdt 触发、飞控直接重启。
+          vTaskDelay(1);
+        };
         while (f.available())
         {
           const int len = f.readBytesUntil('\n', row, sizeof(row) - 1);
@@ -357,24 +406,10 @@ static void serialLogHandleLine(const char* line)
           if (!haveRow) { bucketStart = (uint32_t)c[0]; haveRow = true; }
           if ((uint32_t)c[0] - bucketStart >= 2000 || rows == 0)
           {
-            if (rows > 0)
-            {
-              // 输出上一桶：ms,行数,gyroR,gyroP,gyroY,spR,spP,outR,outP,油门,
-              // m0min,m0max,m1min,m1max,m2min,m2max,m3min,m3max,饱和数
-              // sum[k] 对应 c[k+2]：gx=0 gy=1 gz=2 sx=3 sy=4 sz=5 ox=6 oy=7 oz=8
-              // ir=9 ip=10 it=11 iy=12 m0..m3=13..16 alt=17 vario=18
-              printf("S:%u,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d\r\n",
-                     (unsigned)bucketStart, rows,
-                     (int)(sum[0] / rows), (int)(sum[1] / rows), (int)(sum[2] / rows),
-                     (int)(sum[3] / rows), (int)(sum[4] / rows),
-                     (int)(sum[6] / rows), (int)(sum[7] / rows),
-                     (int)(sum[11] / rows),
-                     mn[0], mx[0], mn[1], mx[1], mn[2], mx[2], mn[3], mx[3], sat);
-              buckets++;
-              if ((buckets & 7) == 0) { fflush(stdout); vTaskDelay(1); }
-            }
+            printBucket(false);
             for (int i = 0; i < 19; i++) sum[i] = 0;
             for (int i = 0; i < 4; i++) { mn[i] = 32767; mx[i] = -32768; }
+            for (int i = 0; i < 2; i++) { gmn[i] = 32767; gmx[i] = -32768; }
             sat = 0;
             rows = 0;
             bucketStart = (uint32_t)c[0];
@@ -386,20 +421,18 @@ static void serialLogHandleLine(const char* line)
             if (m < mn[i]) mn[i] = m;
             if (m > mx[i]) mx[i] = m;
           }
+          for (int i = 0; i < 2; i++)
+          {
+            const int g = c[2 + i];
+            if (g < gmn[i]) gmn[i] = g;
+            if (g > gmx[i]) gmx[i] = g;
+          }
           if (abs(c[8]) >= 950 || abs(c[9]) >= 950) sat++;
           rows++;
+          if ((rows & 2047) == 0) vTaskDelay(1);   // 顺序读大文件也要定期让出
         }
         // 最后一个桶
-        if (rows > 0)
-        {
-          printf("S:%u,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d\r\n",
-                 (unsigned)bucketStart, rows,
-                 (int)(sum[0] / rows), (int)(sum[1] / rows), (int)(sum[2] / rows),
-                 (int)(sum[3] / rows), (int)(sum[4] / rows),
-                 (int)(sum[6] / rows), (int)(sum[7] / rows),
-                 (int)(sum[11] / rows),
-                 mn[0], mx[0], mn[1], mx[1], mn[2], mx[2], mn[3], mx[3], sat);
-        }
+        printBucket(true);
         printf("===END===\r\n===DONE===\r\n");
         fflush(stdout);
         break;
@@ -417,20 +450,30 @@ static void serialLogHandleLine(const char* line)
     const bool dump = g_serialCmd.startsWith("DUMP");
     const bool tail = g_serialCmd.startsWith("TAIL");
     // TAIL <name> <kb>: 只导文件末尾 kb KB（崩溃分析通常只需要最后几秒）
-    String target = g_serialCmd.substring(tail ? 4 : 4);
+    String target = g_serialCmd.substring(4);
+    target.trim();               // 必须先去掉命令名后的空格，再拆参数
     long tailKb = 64;
+    long backKb = 0;             // 从文件末尾往回跳过的 KB（取文件中部窗口用）
     if (tail)
     {
       const int sp = target.indexOf(' ');
       if (sp > 0)
       {
-        tailKb = atol(target.substring(sp + 1).c_str());
+        String rest = target.substring(sp + 1);
+        target = target.substring(0, sp);
+        target.trim();
+        const int sp2 = rest.indexOf(' ');
+        if (sp2 > 0)
+        {
+          backKb = atol(rest.substring(sp2 + 1).c_str());
+          rest = rest.substring(0, sp2);
+        }
+        tailKb = atol(rest.c_str());
         if (tailKb < 8) tailKb = 8;
         if (tailKb > 1024) tailKb = 1024;
-        target = target.substring(0, sp);
+        if (backKb < 0) backKb = 0;
       }
     }
-    target.trim();
     File root = LittleFS.open("/");
     File f = root.openNextFile();
     while (f)
@@ -450,8 +493,13 @@ static void serialLogHandleLine(const char* line)
             videoBridgeSetStatsMute(true);   // 导出期间屏蔽 VB 统计打印
             videoBridgeSetDumpBoost(true);   // 导出期间临时提权，否则被 pidTask 饿死
             size_t skip = 0;
-            if (tail && (long)f.size() > tailKb * 1024L)
-              skip = f.size() - (size_t)tailKb * 1024UL;
+            if (tail)
+            {
+              const long endKb = (long)f.size() / 1024L;
+              long from = endKb - tailKb - backKb;   // 窗口起点（KB）
+              if (from < 0) from = 0;
+              skip = (size_t)from * 1024UL;
+            }
             f.seek(skip);
             uint8_t buf[1024];
             int chunks = 0;
@@ -462,8 +510,10 @@ static void serialLogHandleLine(const char* line)
               // 直接走 usb_serial_jtag 驱动发送：VideoBridge 已安装该驱动，
               // 走 HWCDC 的写入会和驱动争抢外设，实测吞吐只有 ~600B/s
               usb_serial_jtag_write_bytes(buf, rd, pdMS_TO_TICKS(100));
-              // 大文件连续发送会长时间占用任务触发看门狗，定期让出
-              if ((++chunks & 31) == 0) vTaskDelay(1);
+              // 大文件连续发送会长时间占用任务触发看门狗，定期让出。
+              // 上限从 32KB 收紧到 8KB：串口很慢时一次 1KB 写入可能要上百毫秒，
+              // 32KB 不让出足以饿死 CPU0 空闲任务导致飞控重启。
+              if ((++chunks & 7) == 0) vTaskDelay(1);
             }
             videoBridgeSetDumpBoost(false);
             videoBridgeSetStatsMute(false);

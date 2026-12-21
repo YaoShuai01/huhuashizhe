@@ -52,6 +52,15 @@ private:
   Device::GyroDevice* _gyro;
   uint32_t _failCount = 0;   // 连续 I2C 读失败次数
 
+  // 陀螺零偏校准的静止性统计（参考 Crazyflie：用方差判定是否真的静止）。
+  // 只统计通过静止门槛的样本；采满后若方差超阈值就重采，最多重试 3 次，
+  // 并设超时兜底，避免飞机一直在轻微晃动时校准永远无法完成。
+  VectorFloat _calibSum;
+  VectorFloat _calibSumSq;
+  uint32_t _calibAccepted = 0;
+  uint32_t _calibTicks = 0;
+  uint8_t _calibRetry = 0;
+
 #ifdef ESPFC_HAL_DSP
   Utils::FFTAnalyzer _fft[3];
 #else

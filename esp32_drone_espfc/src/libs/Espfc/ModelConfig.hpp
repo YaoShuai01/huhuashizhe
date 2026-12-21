@@ -1160,9 +1160,13 @@ public:
     // Needed body frame: forward = -sensor Y, left = +sensor X, which is yaw 270
     // in esp-fc's rotation matrix (yaw 90 gives the opposite 180-degree frame).
     boardAlignment[2] = 270;
-    // MPU6050 与机架硬连接时电机振动会直接进入陀螺仪，256Hz 截止滤不掉，
-    // 悬停实测角速度标准差达 31deg/s 并把 PID 打到限幅，降到 98Hz
-    gyro.dlpf = GYRO_DLPF_98;
+    // MPU6050 与机架硬连接时电机振动会直接进入陀螺仪。
+    // 1045 桨 + 920KV @3S ≈ 7000rpm ≈ 117Hz 振动：
+    // DLPF 98Hz 对 117Hz 几乎不衰减，降到 42Hz 才能压住桨的基频振动；
+    // 代价是姿态响应变慢一点，F450 大桨本来就是慢速机，可以接受。
+    gyro.dlpf = GYRO_DLPF_42;
+    // 软件主滤波同步降低：默认 PT1 150Hz 会把 117Hz 振动原样放过
+    gyro.filter = FilterConfig(FILTER_PT1, 90);
 
     // Enable auto-detection of HMC5883L magnetometer on the same I2C bus (addr 0x1E)
     mag.dev = MAG_DEFAULT;
@@ -1174,25 +1178,32 @@ public:
 
     output.protocol = ESC_PROTOCOL_PWM;
     output.async = true;
-    // 200Hz：安全折中。50Hz 时 PID 滞后 20ms 必然打摆；480Hz 部分廉价电调
-    // 误读快速脉冲（实测烧电调后回退）。200Hz 是绝大多数模拟电调的稳妥区
-    output.rate = 200;
+    // 回退 50Hz：200Hz 下实测一次"电机突然完全停转"（其他三电机还在被
+    // 主动驱动时，一个电机 2 秒纹丝不动停在 1000us），疑似廉价模拟电调
+    // 误读密集脉冲进入校准模式。50Hz 是这批电调的出厂安全区。
+    // 代价是控制滞后 20ms，靠低 P 增益容忍
+    output.rate = 50;
     output.motorIdle = 550;
     output.minCommand = 1000;
     output.maxThrottle = 2000;
 
     failsafe.delay = 20; // 2s without UDP frames -> failsafe
 
-    // F450 大桨机架（1045桨+2212/920KV）实测 P30/D10@50Hz 打摆（电机1400<->2000us），
-    // 降到 P22 后 200Hz PWM 消除了滞后，但 flight_021 显示 13~24 度倾角时回正
-    // 差动只有 14% 修不动 => P 回升到 26（200Hz 下滞后小，可承受）
-    pid[FC_PID_ROLL] = {26, 15, 5, 40};
-    pid[FC_PID_PITCH] = {26, 15, 5, 40};
-    // 偏航 P/I：I 从 60 降到 35。打杆时 I 项会积累"朝该方向转"的补偿，
-    // 松杆后衰减很慢 => 表现"回中后飞机仍继续往这个方向转"
-    pid[FC_PID_YAW] = {45, 35, 0, 0};
-    // 外环（角度）P 从 35 提到 45：松杆后更快拉回水平，减少"回中慢"
-    pid[FC_PID_LEVEL] = {45, 0, 0, 0};
+    // F450 大桨机架（1045桨+2212/920KV）。
+    // 历史教训：内环弱 + 外环强 = 低频"像船一样"越摆越大的发散振荡。
+    // 外环要 81deg/s 回正，内环只给得出约 25deg/s，必然过冲。
+    // 正确配比：内环（角速度）加强到能跟上，外环（角度）放松。
+    // 振动已由 DLPF 42Hz + PT1 90Hz 压制，内环 P 可以提上来。
+    pid[FC_PID_ROLL] = {35, 20, 12, 40};
+    pid[FC_PID_PITCH] = {35, 20, 12, 40};
+    // 偏航 P/I：I 从 60 降到 20。打杆时 I 项会积累"朝该方向转"的补偿，
+    // 松杆后衰减很慢 => 表现"回中后飞机仍继续往这个方向转"。
+    // 另外 I=35（Ki=0.49，积分时间常数 0.17s）会让 0.2°/s 的残余偏航误差
+    // 在两分钟内把 iTerm 积到上限，吃掉横滚/俯仰的电机行程，见 Controller::reloadPid
+    pid[FC_PID_YAW] = {45, 20, 0, 0};
+    // 外环（角度）P 从 45 降到 22：外环只负责给出"温和的"回正角速度，
+    // 不要要求内环做不到的目标；否则形成低频极限环（越摆越大）
+    pid[FC_PID_LEVEL] = {22, 0, 0, 0};
     // 15% 的积分上限不足以为持续偏航扭矩提供稳态补偿
     iterm.limit = 35;
 
@@ -1200,7 +1211,7 @@ public:
     // super 40/40/36) give ~400 deg/s at full stick, which is far too twitchy
     // for this airframe and makes yaw/roll saturate and stop motors.
     level.angleLimit = 18; // max tilt in angle mode（25° 打满杆倾得太狠，收到 18°）
-    level.rateLimit = 200; // outer loop rate limit, deg/s
+    level.rateLimit = 150; // 外环角速度上限：200 要求过高，内环跟不上会诱发低频摆
     input.rate[0] = 15;    // roll center sensitivity 150 deg/s
     input.rate[1] = 15;    // pitch center sensitivity 150 deg/s
     input.rate[2] = 10;    // yaw center sensitivity 100 deg/s

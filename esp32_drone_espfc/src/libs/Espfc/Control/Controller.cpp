@@ -3,6 +3,7 @@
 #include "Hal/Time.hpp"
 #include "Utils/Math.hpp"
 #include <algorithm>
+#include <cstdio>
 
 namespace Espfc::Control {
 
@@ -343,9 +344,13 @@ void Controller::reloadPid()
     pid.Kf = (float)pc.F * FTERM_SCALE * pidScale[axis];
     if (axis == AXIS_YAW)
     {
-      // 偏航单独放宽：机体存在持续的顺时针扭矩，需要较大稳态差速才能抵消
-      pid.iLimitLow = -0.45f;
-      pid.iLimitHigh = 0.45f;
+      // 偏航积分上限 0.45 太危险：飞行日志显示偏航 iTerm 在零偏航角速度下
+      // 一路积到 ±0.24（约 ±240us 差速），把 m0/m3 顶到 1850~1905us，
+      // 只剩 95~150us 上升余量，而下降还有 850us。横滚/俯仰需要这一对电机
+      // 上升时直接卡死，只剩单侧修正能力 => 姿态不对称饱和、越摆越大、掉下来。
+      // 收窄到 0.12，偏航最多占 ±120us，保证姿态始终留有一半以上行程。
+      pid.iLimitLow = -0.12f;
+      pid.iLimitHigh = 0.12f;
     }
     else
     {
@@ -389,6 +394,15 @@ void Controller::reloadPid()
     // pid.oLimit = 1.f;  // ROBOT
     pid.begin();
   }
+
+  // 开机打印实际下发给 PID 的增益。历史上多次出现"改了参数飞机没变化"，
+  // 直接看串口就能判断是参数没生效还是生效了但没用。
+  printf("[PID] rp P=%.4f I=%.4f D=%.4f | yaw P=%.4f I=%.4f | lvl P=%.3f oLim=%.3f rad/s\n",
+         _model.state.innerPid[AXIS_ROLL].Kp, _model.state.innerPid[AXIS_ROLL].Ki,
+         _model.state.innerPid[AXIS_ROLL].Kd, _model.state.innerPid[AXIS_YAW].Kp,
+         _model.state.innerPid[AXIS_YAW].Ki, _model.state.outerPid[AXIS_ROLL].Kp,
+         _model.state.outerPid[AXIS_ROLL].oLimitHigh);
+  fflush(stdout);
 
   // alt hold pid
   float itermCenter = std::clamp((int)_model.config.altHold.itermCenter, 10, 60) * 0.01f;

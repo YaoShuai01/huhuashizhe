@@ -203,31 +203,42 @@ int InputUdp::begin(void)
   const bool ap = WiFi.softAP(AP_SSID, nullptr, AP_CHANNEL, false, AP_MAX_CONN);
 
   // DTIM=1：手机省电模式下每个 beacon 都能取走缓存的下行包。
-  // 默认 DTIM=3 时下行要等 300ms，TCP 吞吐会被压到 1Mbps 以下，图传必然丢段。
-  // beacon 50ms：手机按 beacon 醒来收包，间隔从 100ms 缩到 50ms 后
-  // 醒来频率翻倍，实测收包上限有望从 ~195pkt/s 提到 ~390pkt/s（约 4.4Mbps）
+  // 默认 DTIM=3 时下行要等 300ms，ping 表现为 47% 丢包、RTT 216ms、
+  // 锯齿周期约 300ms —— 正是 DTIM 缓冲在卡节奏。
+  //
+  // 注意 beacon_interval 的单位是 TU（1 TU = 1024us），合法范围 100~60000，
+  // 写 50 会越界。以前写 50 导致 esp_wifi_set_config 整体返回参数错误，
+  // 同一结构体里的 dtim_period = 1 也一起没写进去，AP 一直是默认 DTIM=3；
+  // 而当时的打印读的是本地结构体，于是显示 "dtim=1 beacon=50ms" 掩盖了失败。
+  // 100 TU ≈ 102.4ms 是 IDF 允许的最小 beacon 间隔，也是这里能做到的最好值。
   esp_wifi_set_ps(WIFI_PS_NONE);
   {
     wifi_config_t apcfg = {};
     if (esp_wifi_get_config(WIFI_IF_AP, &apcfg) == ESP_OK)
     {
       apcfg.ap.dtim_period = 1;
-      apcfg.ap.beacon_interval = 50;
-      esp_wifi_set_config(WIFI_IF_AP, &apcfg);
-      printf("[WIFI] ap dtim=%d beacon=%dms ps=none\n", (int)apcfg.ap.dtim_period, (int)apcfg.ap.beacon_interval);
+      apcfg.ap.beacon_interval = 100; // TU, ~102.4ms（最小合法值）
+      const esp_err_t se = esp_wifi_set_config(WIFI_IF_AP, &apcfg);
+
+      // 回读真实生效值：只打印本地结构体等于自欺欺人
+      wifi_config_t rb = {};
+      const esp_err_t ge = esp_wifi_get_config(WIFI_IF_AP, &rb);
+      printf("[WIFI] ap set=%d get=%d dtim=%d beacon=%dtu(%dms) ps=none\n", (int)se, (int)ge,
+             (int)rb.ap.dtim_period, (int)rb.ap.beacon_interval, (int)(rb.ap.beacon_interval * 1024 / 1000));
       fflush(stdout);
     }
   }
 
-  // 图传下行实测只有 2.2Mbps（191 pkt/s），像是 AP 一直在用 11b/低速率发。
-  // 固定 MCS5（57.8Mbps，-40dBm 下余量足够），把空口下限抬起来。
-  // 但协议不能只留 11n：ESP-NOW 默认走 1Mbps 11b 速率，剔掉 11b 后
-  // 手柄的 ESP-NOW 帧会被驱动拒发。数据帧仍由下行的 MCS5 强制高速率。
+  // 协议保留 11b：ESP-NOW 默认走 1Mbps 11b，剔掉 11b 后手柄的控制帧会被
+  // 驱动拒发，所以这里只能 11b|11g|11n 全开，不能只留 11n。
+  // esp_wifi_config_80211_tx_rate 只作用于 AP 自己发的管理帧，不影响下行
+  // 数据帧的速率选择（旧日志已证实），保留它只是为了锁住信标速率，不要指望
+  // 靠它提升图传吞吐——那 2.2Mbps 的上限另有原因。
   {
     const esp_err_t pr =
         esp_wifi_set_protocol(WIFI_IF_AP, WIFI_PROTOCOL_11B | WIFI_PROTOCOL_11G | WIFI_PROTOCOL_11N);
     const esp_err_t rr = esp_wifi_config_80211_tx_rate(WIFI_IF_AP, WIFI_PHY_RATE_MCS5_LGI);
-    printf("[WIFI] ap protocol=%d mcs5=%d\n", (int)pr, (int)rr);
+    printf("[WIFI] ap protocol=%d mgmtrate=%d\n", (int)pr, (int)rr);
     fflush(stdout);
   }
 
@@ -306,8 +317,15 @@ void InputUdp::taskLoop()
     if (now - _nowLogMs >= 5000)
     {
       _nowLogMs = now;
-      printf("[NOW] up=%d rc=%d pkts=%lu last=%lums\n", (int)_espNow, _rcMacValid ? 1 : 0,
-             (unsigned long)_packets, (unsigned long)(_lastPacketMs ? now - _lastPacketMs : 0));
+      // 附带最近一次遥控指令与本机姿态：排查"打杆没反应"时可直接看出
+      // 是没收到命令(_app* 全 0)、还是收到了但姿态没变化
+      printf("[NOW] up=%d rc=%d pkts=%lu last=%lums CMD rol=%d pit=%d thr=%d yaw=%d ATT r=%d p=%d y=%d\n",
+             (int)_espNow, _rcMacValid ? 1 : 0,
+             (unsigned long)_packets, (unsigned long)(_lastPacketMs ? now - _lastPacketMs : 0),
+             _appRoll, _appPitch, _appThrottle, _appYaw,
+             (int)lrintf(_model.state.attitude.euler[AXIS_ROLL] * 572.958f),
+             (int)lrintf(_model.state.attitude.euler[AXIS_PITCH] * 572.958f),
+             (int)lrintf(_model.state.attitude.euler[AXIS_YAW] * 572.958f));
       fflush(stdout);
     }
 

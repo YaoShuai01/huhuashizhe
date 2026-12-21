@@ -1169,29 +1169,10 @@ static void rcPair() {
 // 这样即使开机时手没放稳、或电位器回中位置有偏差，油门也不会自己往上爬。
 // 只在未解锁时动作，飞行中绝不动中位。
 static void axisAutoZero(uint32_t now) {
-  if (rcArmed) return;
-  static uint32_t lastRun = 0;
-  if (now - lastRun < 50) return;
-  lastRun = now;
-
-  static uint16_t stillVal[4] = {0, 0, 0, 0};
-  static uint32_t stillAt[4] = {0, 0, 0, 0};
-
-  for (uint8_t i = 0; i < 4; i++) {
-    const uint16_t raw = readAxisRaw(i);
-    // 摇杆 ADC 实测抖动 ±50 计数，判定阈值必须大于抖动，否则永远判不到“静止”
-    if (abs((int)raw - (int)stillVal[i]) > 90) {   // 还在动
-      stillVal[i] = raw;
-      stillAt[i] = now;
-      continue;
-    }
-    if (now - stillAt[i] < 1000) continue;          // 静止不够久
-    const int d = (int)raw - (int)axisCenter[i];
-    if (d > 350 || d < -350) continue;              // 大幅偏转 = 有人动杆，不当中位
-    // 每次修 3 个计数（约 60/s）：摇杆磨损/温漂造成的中值偏移能在 1 秒内修正
-    if (d > 8) axisCenter[i] += 3;
-    else if (d < -8) axisCenter[i] -= 3;
-  }
+  // 已停用：它会追着摇杆静止点缓慢挪中值，在测试页上表现为"按住不动数字
+  // 自己往中点漂"，既干扰用户观察又污染行程测量。中值校正交给开机校准
+  // 和一键全套校准（B2+B4）完成，足够覆盖磨损/温漂。
+  (void)now;
 }
 
 static void rcLinkTick(uint32_t now) {
@@ -1601,7 +1582,27 @@ static void rcLoop(uint32_t now) {
     if (dtMs >= 20) {
       const float dt = dtMs / 1000.0f;
       lastThrMs = now;
-      const int up = (int)(ry - 2048) * RC_SIGN_THR;
+      // 油门动态中值：廉价弹簧摇杆有机械迟滞，从上推回中后电位器停在
+      // 偏离开机中值的位置，残余被死区放不过 => 油门一直自己往下掉。
+      // 检测"大幅推杆后 2 秒内、杆静止 ±40 计数超 600ms"就把该静止点
+      // 认作新中值（限开机中值 ±450，防止把主动保持的爬升位置误当中值）
+      static int thrDynCenter = 2048;
+      static uint16_t thrStableVal = 0;
+      static uint32_t thrStableSince = 0;
+      static uint32_t thrPushMs = 0;
+      if (abs((int)ry - thrDynCenter) > 400) thrPushMs = now;
+      if (abs((int)ry - (int)thrStableVal) <= 40) {
+        if (thrStableSince == 0) thrStableSince = now;
+        if (now - thrStableSince >= 600 && now - thrPushMs < 2000) {
+          const int target = constrain((int)ry, 1598, 2498);
+          thrDynCenter += (target - thrDynCenter) / 3;
+          thrStableSince = now;
+        }
+      } else {
+        thrStableVal = ry;
+        thrStableSince = 0;
+      }
+      const int up = ((int)ry - thrDynCenter) * RC_SIGN_THR;
       if (up > RC_THR_DEADBAND) {
         const float n = (up - RC_THR_DEADBAND) / (float)(2047 - RC_THR_DEADBAND);
         rcThrottle += n * RC_THR_RATE * dt;

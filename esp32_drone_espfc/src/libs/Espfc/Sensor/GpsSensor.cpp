@@ -172,6 +172,17 @@ void GpsSensor::handleNmea()
   const bool isGsa = std::strncmp(type, "GSA,", 4) == 0;
   if (!isGga && !isRmc && !isGsa) return;
 
+  // 调试：每 2 秒打印一条 GGA 原文，用于确认模块实际报告的定位质量和卫星数
+  {
+    static uint32_t lastGgaLog = 0;
+    if (isGga && millis() - lastGgaLog > 2000)
+    {
+      lastGgaLog = millis();
+      printf("[GPS] %s\n", payload);
+      fflush(stdout);
+    }
+  }
+
   char* fields[20] = {};
   size_t count = 0;
   char* save = nullptr;

@@ -367,18 +367,67 @@ void FAST_CODE_ATTR GyroSensor::calibrate()
       //_model.state.gyro.bias = VectorFloat();
       _model.state.gyro.biasSamples = 2 * _model.state.gyro.calibrationRate;
       _model.state.gyro.calibrationState = CALIBRATION_UPDATE;
+      // 参考 Crazyflie：清零静止性统计，重新开始采样
+      _model.state.gyro.bias = VectorFloat();
+      _calibSum = VectorFloat();
+      _calibSumSq = VectorFloat();
+      _calibAccepted = 0;
+      _calibTicks = 0;
+      _calibRetry = 0;
       break;
     case CALIBRATION_UPDATE: {
       auto accel = _model.state.accel.adc.fetch();
       VectorFloat deltaAccel = accel - _model.state.accel.prev;
       _model.state.accel.prev = accel;
+      _calibTicks++;
       if (deltaAccel.getMagnitude() < ESPFC_FUZZY_ACCEL_ZERO &&
           _model.state.gyro.adc.getMagnitude() < ESPFC_FUZZY_GYRO_ZERO)
       {
         _model.state.gyro.bias += (_model.state.gyro.adc - _model.state.gyro.bias) * _model.state.gyro.biasAlpha;
+        // 记录均值/平方和，用于采样结束后判断这轮样本是否真的静止
+        for (size_t i = 0; i < AXIS_COUNT_RPY; i++)
+        {
+          _calibSum.set(i, _calibSum[i] + _model.state.gyro.adc[i]);
+          _calibSumSq.set(i, _calibSumSq[i] + _model.state.gyro.adc[i] * _model.state.gyro.adc[i]);
+        }
+        _calibAccepted++;
         _model.state.gyro.biasSamples--;
       }
-      if (_model.state.gyro.biasSamples <= 0) _model.state.gyro.calibrationState = CALIBRATION_APPLY;
+      if (_model.state.gyro.biasSamples <= 0)
+      {
+        // Crazyflie 式方差检验：方差 = E[x^2] - (E[x])^2
+        bool noisy = false;
+        if (_calibAccepted > 16)
+        {
+          const float n = (float)_calibAccepted;
+          for (size_t i = 0; i < AXIS_COUNT_RPY; i++)
+          {
+            const float mean = _calibSum[i] / n;
+            const float var = _calibSumSq[i] / n - mean * mean;
+            if (var > 0.001f) noisy = true;   // 标准差 > ~1.8 deg/s 视为没静止
+          }
+        }
+        if (noisy && _calibRetry < 3)
+        {
+          // 采样期间飞机在动：丢弃这轮重新采，避免把晃动混进零偏
+          _calibRetry++;
+          _model.state.gyro.biasSamples = 2 * _model.state.gyro.calibrationRate;
+          _model.state.gyro.bias = VectorFloat();
+          _calibSum = VectorFloat();
+          _calibSumSq = VectorFloat();
+          _calibAccepted = 0;
+        }
+        else
+        {
+          _model.state.gyro.calibrationState = CALIBRATION_APPLY;
+        }
+      }
+      else if (_calibTicks > 6000)
+      {
+        // 超时兜底（约 12 秒 @500Hz）：飞机一直在轻微晃动导致样本采不满，
+        // 不能再卡着不给解锁，按已有样本接受
+        _model.state.gyro.calibrationState = CALIBRATION_APPLY;
+      }
     }
     break;
     case CALIBRATION_APPLY:
