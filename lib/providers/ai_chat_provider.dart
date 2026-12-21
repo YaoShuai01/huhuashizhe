@@ -96,7 +96,10 @@ class AiChatNotifier extends StateNotifier<AiChatState> {
       );
       _saveHistory();
       // 回复完成后语音朗读开头部分
-      VoiceService.instance.speakAiReply(assistantMsg.content);
+      VoiceService.instance.speakAiReply(
+        assistantMsg.content,
+        key: 'home-${state.messages.length - 1}',
+      );
     } catch (e) {
       state = state.copyWith(
         isLoading: false,
@@ -154,7 +157,10 @@ class AiChatNotifier extends StateNotifier<AiChatState> {
       _saveHistory();
       // 流式结束后朗读回复开头部分
       if (state.messages.isNotEmpty) {
-        VoiceService.instance.speakAiReply(state.messages.last.content);
+        VoiceService.instance.speakAiReply(
+          state.messages.last.content,
+          key: 'home-${state.messages.length - 1}',
+        );
       }
     } catch (e) {
       state = state.copyWith(
@@ -215,7 +221,10 @@ class AiChatNotifier extends StateNotifier<AiChatState> {
       _saveHistory();
       // 流式结束后朗读回复开头部分
       if (state.messages.isNotEmpty) {
-        VoiceService.instance.speakAiReply(state.messages.last.content);
+        VoiceService.instance.speakAiReply(
+          state.messages.last.content,
+          key: 'home-${state.messages.length - 1}',
+        );
       }
     } catch (e) {
       state = state.copyWith(
