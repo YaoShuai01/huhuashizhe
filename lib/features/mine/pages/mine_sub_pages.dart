@@ -1371,6 +1371,16 @@ class VersionInfoPage extends ConsumerWidget {
   List<Widget> _buildUpdateHistory() {
     final histories = [
       {
+        'version': 'v3.13.3',
+        'date': '2026-12-21',
+        'content': [
+          '预约飞防预估费用固定保留两位小数，按分四舍五入，避免浮点误差',
+          '下单页自动定位作业地点，支持重新定位；定位失败可直接手动填写',
+          '农户下单成功、飞手接单成功增加语音播报，方便不看屏幕的老人确认',
+          '系统语音识别不可用时自动回退云端识别，修复识别器忙导致的启动失败',
+        ],
+      },
+      {
         'version': 'v3.13.2',
         'date': '2026-12-13',
         'content': [
