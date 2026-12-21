@@ -44,33 +44,65 @@ class UpdateState {
 class UpdateNotifier extends StateNotifier<UpdateState> {
   final Ref ref;
 
+  /// 已经自动弹窗提示过的版本号。
+  ///
+  /// 只用来给自动弹窗去重：同一个版本不重复打扰，
+  /// 但每次检查都必须重新向服务器要最新版本，不能把版本信息冻结在首次提示的那一版，
+  /// 否则跳了几个版本的用户会被要求先装中间版本、再装最新版本。
+  String? _promptedVersion;
+
   UpdateNotifier(this.ref) : super(const UpdateState());
 
+  /// 当前拿到的版本是否还没自动提示过
+  bool shouldAutoPrompt() {
+    final version = state.updateInfo?.versionName ?? '';
+    return version.isNotEmpty && version != _promptedVersion;
+  }
+
+  /// 记录当前版本已自动提示过
+  void markPrompted() {
+    final version = state.updateInfo?.versionName ?? '';
+    if (version.isNotEmpty) _promptedVersion = version;
+  }
+
   Future<void> checkForUpdate() async {
-    // 正在下载/已下载待安装时不要重新检测，避免覆盖后台下载进度
+    // 下载进行中/正在检查时跳过，避免打断下载进度或并发请求
     if (state.status == UpdateStatus.downloading ||
-        state.status == UpdateStatus.downloaded) {
+        state.status == UpdateStatus.checking) {
       return;
     }
-    // 已经提示过有新版本时不要重复检测：
-    // 回前台/切后台再回来会触发重查，否则每次都会再叠一个更新弹窗
-    if (state.status == UpdateStatus.updateAvailable) {
-      return;
+
+    // 已有待处理版本（待更新/已下载）时不切到 checking，避免正在显示的弹窗闪一下；
+    // 但依然要重新查询服务器，保证拿到的始终是线上最新版本
+    final pending = state.status == UpdateStatus.updateAvailable ||
+        state.status == UpdateStatus.downloaded;
+    if (!pending) {
+      state = state.copyWith(status: UpdateStatus.checking);
     }
-    state = state.copyWith(status: UpdateStatus.checking);
+
     final service = ref.read(updateServiceProvider);
     final (result, info) = await service.checkForUpdate();
     switch (result) {
       case CheckResult.hasUpdate:
+        final latest = info?.versionName ?? '';
+        if (state.status == UpdateStatus.downloaded &&
+            latest == state.updateInfo?.versionName) {
+          // 已下载的就是线上最新版，保持"下载完成"状态，不重复下载
+          return;
+        }
         state = state.copyWith(
           status: UpdateStatus.updateAvailable,
           updateInfo: info,
         );
       case CheckResult.upToDate:
+        if (pending) return;
         state = state.copyWith(status: UpdateStatus.upToDate, updateInfo: info);
       case CheckResult.noRelease:
+        if (pending) return;
         state = state.copyWith(status: UpdateStatus.noRelease);
       case CheckResult.networkError:
+        // 网络抖动时保留已提示的更新信息，不清空、不打断用户
+        if (pending) return;
         state = state.copyWith(
           status: UpdateStatus.error,
           errorMessage: '网络连接失败，请检查网络后重试',

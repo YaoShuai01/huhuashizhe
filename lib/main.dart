@@ -173,15 +173,19 @@ class _UpdateCheckerState extends ConsumerState<_UpdateChecker> with WidgetsBind
   Widget build(BuildContext context) {
     ref.watch(updateProvider);
     ref.listen<UpdateState>(updateProvider, (prev, next) {
-      // 检测到新版本时，使用根导航器的context弹出更新对话框
-      if (next.status == UpdateStatus.updateAvailable && prev?.status != UpdateStatus.updateAvailable) {
-        // 延迟一帧确保MaterialApp已完全构建
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (rootNavigatorKey.currentContext != null && mounted) {
-            UpdateDialog.show(rootNavigatorKey.currentContext!);
-          }
-        });
-      }
+      // 检测到新版本时，使用根导航器的context弹出更新对话框。
+      // 是否自动弹窗只看"这个版本是否已提示过"，不看状态迁移：
+      // 回前台重查会刷新版本信息，服务器发了更新的版本时要能再次提示。
+      if (next.status != UpdateStatus.updateAvailable) return;
+      final notifier = ref.read(updateProvider.notifier);
+      if (!notifier.shouldAutoPrompt()) return;
+      notifier.markPrompted();
+      // 延迟一帧确保MaterialApp已完全构建
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (rootNavigatorKey.currentContext != null && mounted) {
+          UpdateDialog.show(rootNavigatorKey.currentContext!);
+        }
+      });
     });
 
     // 无人机 WiFi 连接成功播报：只在“未连接 → 已连接”时触发，

@@ -1332,6 +1332,8 @@ class VersionInfoPage extends ConsumerWidget {
           if (context.mounted) {
             final state = ref.read(updateProvider);
             if (state.status == UpdateStatus.updateAvailable) {
+              // 手动检查已经展示了最新版本，标记为已提示，避免回前台再自动弹一次
+              notifier.markPrompted();
               UpdateDialog.show(context);
             } else if (state.status == UpdateStatus.upToDate) {
               _showStatusDialog(
@@ -1370,6 +1372,15 @@ class VersionInfoPage extends ConsumerWidget {
 
   List<Widget> _buildUpdateHistory() {
     final histories = [
+      {
+        'version': 'v3.13.5',
+        'date': '2026-12-21',
+        'content': [
+          '修复跳过多个版本后要逐个升级的问题：每次检查更新都重新向服务器取最新版本',
+          '修复点过"下次再说"后版本信息被冻结、只能先装中间版本的缺陷',
+          '已下载安装包未安装时，服务器发布更新版本仍能正常提示并更新到最新版',
+        ],
+      },
       {
         'version': 'v3.13.4',
         'date': '2026-12-21',
