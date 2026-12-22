@@ -37,6 +37,9 @@ class H264UdpRelay {
   final Map<int, _Frame> _frags = {};
 
   String? _boardIp;          // 发现的 P4 地址
+  int _lastHvMs = 0;         // 最近一次收到 HV 包的时间（ms）
+  // P4 超过这么久没发包就认为它掉线/换了 IP，恢复全网段扫描。
+  static const int _boardStaleMs = 3000;
 
   int _sweepCount = 0;       // 扫描轮数
 
@@ -121,6 +124,9 @@ class H264UdpRelay {
   void reset() {
     _frags.clear();
     _queue.clear();
+    // P4 可能已经掉线重连换了 IP（DHCP 漂移），清掉地址恢复全网段扫描
+    _boardIp = null;
+    _lastHvMs = 0;
     // 把内核缓冲里积压的数据报全部读掉丢弃
     final s = _udp;
     if (s != null) {
@@ -144,6 +150,14 @@ class H264UdpRelay {
     if (s == null) return;
     final hello = Uint8List.fromList(const [0x48]); // "H"
     try {
+      // P4 掉线/重连后 DHCP 地址会变，旧地址会分给别的设备。
+      // 超过 3 秒没收到 HV 包就丢掉旧 IP，重新全网段扫描。
+      if (_boardIp != null &&
+          DateTime.now().millisecondsSinceEpoch - _lastHvMs >
+              _boardStaleMs) {
+        debugPrint('[H264Relay] P4 $_boardIp 超时未发包，重新扫描');
+        _boardIp = null;
+      }
       if (_boardIp != null) {
         s.send(hello, InternetAddress(_boardIp!), udpPort);
         return;
@@ -180,6 +194,7 @@ class H264UdpRelay {
       // HELLO → 一帧都收不到，界面上所有统计都是 0。
       if (_isHvPacket(dg!.data)) {
         final from = dg.address.address;
+        _lastHvMs = DateTime.now().millisecondsSinceEpoch;
         if (_boardIp != from) {
           _boardIp = from;
           debugPrint('[H264Relay] 发现 P4: $_boardIp');
