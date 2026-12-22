@@ -20,9 +20,9 @@ class H264UdpRelay {
   static const int udpPort = 5000;        // P4 的 UDP 服务端口
   static const int _hdrLen = 16;
   static const int _segMax = 1472;
-  // 队列深度 6 ≈ 200ms。live_view.py 用 2 是给 PC 的 ffplay（解码快）；
-  // 手机 FVP 解码慢，队列太浅会频繁丢帧，反而更容易出现块效应。
-  static const int _maxQueue = 6;
+  // 队列深度 2 ≈ 80ms（25fps 时）。以前 6 帧≈200ms；链路修好后 1Mbps
+  // 下收流几乎不丢，不再需要深队列垫 FVP，深队列只会增加延迟。
+  static const int _maxQueue = 2;
   static const int _magic = 0xCAFE;
 
   RawDatagramSocket? _udp;
@@ -66,7 +66,8 @@ class H264UdpRelay {
       '包 $packetsPerSec/s\n'
       '帧 $nalCount · FEC 恢复 $fecRecovered · 丢 $droppedNals'
       '（凑不齐 $missingSegDrops / 队列 $queueDrops）· '
-      'WiFi锁 ${wifiLockHeld ? '开' : '关'}';
+      'WiFi锁 ${wifiLockHeld ? '开' : '关'} · '
+      'P4 ${_boardIp ?? '未发现'}';
 
   Future<void> start() async {
     // 关掉手机 WiFi 省电，否则下行被 DTIM 缓冲限制在 2Mbps 左右，图传必然丢帧
@@ -155,7 +156,16 @@ class H264UdpRelay {
       if (_sweepCount == 5) {
         debugPrint('[H264Relay] 扫描 192.168.4.x 未发现 P4，请确认 P4 已连飞控 AP');
       }
+      _sweepCount %= 5;
     } catch (_) {}
+  }
+
+  /// 是否是 P4 的 HV 视频心跳包（16 字节头 + 至少 1 字节载荷，magic=0xCAFE）。
+  /// 不能用一个包是否"能收到"来判断对方是 P4：HELLO 扫描会命中手机自己的
+  /// IP（192.168.4.x），自己发的 1 字节 HELLO 会回到本机 socket。
+  bool _isHvPacket(Uint8List d) {
+    if (d.length < _hdrLen + 1) return false;
+    return ByteData.sublistView(d).getUint16(0, Endian.little) == _magic;
   }
 
   void _onSocket(RawSocketEvent event) {
@@ -164,20 +174,25 @@ class H264UdpRelay {
     if (s == null) return;
     Datagram? dg;
     while ((dg = s.receive()) != null) {
-      // 收到第一个包就把对端锁成 P4 的地址，之后只跟它通信
-      if (_boardIp == null) {
-        _boardIp = dg!.address.address;
-        debugPrint('[H264Relay] 发现 P4: $_boardIp');
+      // 只把真正符合 HV 协议的对端锁成 P4。之前收到任何包（含自己发的
+      // HELLO）就锁定，手机 IP 通常就在 192.168.4.2~254 的扫描段里，
+      // 于是 _boardIp 被锁成手机自己，之后不再全网段扫描，P4 永远收不到
+      // HELLO → 一帧都收不到，界面上所有统计都是 0。
+      if (_isHvPacket(dg!.data)) {
+        final from = dg.address.address;
+        if (_boardIp != from) {
+          _boardIp = from;
+          debugPrint('[H264Relay] 发现 P4: $_boardIp');
+        }
+        _onPacket(dg.data);
       }
-      _onPacket(dg!.data);
     }
   }
 
   void _onPacket(Uint8List d) {
-    if (d.length < _hdrLen + 1) return;
+    if (!_isHvPacket(d)) return;
 
     final bd = ByteData.sublistView(d);
-    if (bd.getUint16(0, Endian.little) != _magic) return;
 
     final fid = bd.getUint32(2, Endian.little);
     final fi = bd.getUint16(6, Endian.little);

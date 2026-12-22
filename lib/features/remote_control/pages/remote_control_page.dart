@@ -200,8 +200,9 @@ class _RemoteControlPageState extends ConsumerState<RemoteControlPage>
       }
       controller = VideoPlayerController.networkUrl(Uri.parse(relay.localUrl));
       await controller.initialize().timeout(const Duration(seconds: 10));
-      // 缓冲上限压到 400ms：实时图传宁可丢旧帧也不能攒延迟
-      controller.setBufferRange(min: 0, max: 400, drop: true);
+      // FVP 用 SPS 里的 25fps 生成时间戳（P4 现在也按 25fps 编码）。
+      // 缓冲上限压到 120ms：实时图传宁可丢旧帧也不能攒延迟。
+      controller.setBufferRange(min: 0, max: 120, drop: true);
       await controller.play();
       if (!mounted) {
         await controller.dispose();
