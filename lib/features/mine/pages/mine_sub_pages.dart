@@ -1373,6 +1373,16 @@ class VersionInfoPage extends ConsumerWidget {
   List<Widget> _buildUpdateHistory() {
     final histories = [
       {
+        'version': 'v3.13.7',
+        'date': '2026-12-22',
+        'content': [
+          '修复图传统计一直为 0：不再把手机自己误认为 P4，恢复 192.168.4.x 自动扫描发现',
+          '图传延迟优化：中转队列 6→2 帧、播放缓冲 400→120ms，画面更跟手',
+          '飞控图传发送队列 64→8 段，释放约 80KB 内存给 WiFi 转发，收流掉包明显减少',
+          '图传统计行新增 P4 当前 IP，现场排查连接更直观',
+        ],
+      },
+      {
         'version': 'v3.13.6',
         'date': '2026-12-21',
         'content': [
