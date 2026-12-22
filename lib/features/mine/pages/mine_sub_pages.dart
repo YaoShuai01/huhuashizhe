@@ -1373,6 +1373,15 @@ class VersionInfoPage extends ConsumerWidget {
   List<Widget> _buildUpdateHistory() {
     final histories = [
       {
+        'version': 'v3.13.9',
+        'date': '2026-12-22',
+        'content': [
+          'H.264 图传画面可直接做病虫害识别，不再需要切到 JPEG 视觉板链路',
+          '识别命中时自动抓取解码大图存证，语音播报与记录逻辑和 JPEG 链路一致',
+          'FVP 取帧改为串行队列，识别取帧与命中抓拍不再互相取消',
+        ],
+      },
+      {
         'version': 'v3.13.8',
         'date': '2026-12-22',
         'content': [
