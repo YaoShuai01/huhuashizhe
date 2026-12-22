@@ -20,9 +20,10 @@ class H264UdpRelay {
   static const int udpPort = 5000;        // P4 的 UDP 服务端口
   static const int _hdrLen = 16;
   static const int _segMax = 1472;
-  // 队列深度 2 ≈ 80ms（25fps 时）。以前 6 帧≈200ms；链路修好后 1Mbps
-  // 下收流几乎不丢，不再需要深队列垫 FVP，深队列只会增加延迟。
-  static const int _maxQueue = 2;
+  // 队列只保留最新一帧，HTTP 端消费慢时直接覆盖旧帧。
+  // FVP/MDK 的 setBufferRange(drop:true) 只丢「非关键帧」，而 P4 是 GOP=1
+  // 每帧都是 IDR，MDK 没有可丢的帧 → 缓冲只增不减，延迟越跑越大。
+  // 必须在帧级丢旧帧，送到解码器的永远是最新帧，延迟有硬上限。
   static const int _magic = 0xCAFE;
 
   RawDatagramSocket? _udp;
@@ -284,12 +285,13 @@ class H264UdpRelay {
 
     receivedBytes += fr.frameBytes;
     nalCount++;
-    _queue.add(fr.assemble());
-    while (_queue.length > _maxQueue) {
-      _queue.removeAt(0);
+    // 帧级丢旧：只保留最新一帧，覆盖掉还没被 HTTP 端取走的旧帧。
+    if (_queue.isNotEmpty) {
+      _queue.clear();
       droppedNals++;
       queueDrops++;
     }
+    _queue.add(fr.assemble());
   }
 
   Future<void> _handle(HttpRequest req) async {
@@ -318,7 +320,11 @@ class H264UdpRelay {
           await Future<void>.delayed(const Duration(milliseconds: 10));
           continue;
         }
-        res.add(_queue.removeAt(0));
+        // 取最新帧：若积压多帧只发最后一张（旧帧已在 _finish 丢弃，
+        // 这里再取末尾兜底，确保送到解码器的永远是最新画面）。
+        final frame = _queue.removeLast();
+        _queue.clear();
+        res.add(frame);
         await res.flush();
       }
     } catch (_) {
