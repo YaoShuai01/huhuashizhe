@@ -1373,6 +1373,15 @@ class VersionInfoPage extends ConsumerWidget {
   List<Widget> _buildUpdateHistory() {
     final histories = [
       {
+        'version': 'v3.13.8',
+        'date': '2026-12-22',
+        'content': [
+          '修复 P4 重连换 IP 后一直显示「未发现」：超过 3 秒收不到视频包就清掉旧地址，自动重新全网段扫描',
+          '退出图传页再进入时也会重新发现 P4，不再被上一次的旧地址锁死',
+          '图传延迟加上硬上限：中转层只保留最新一帧，画面不会越看越延迟',
+        ],
+      },
+      {
         'version': 'v3.13.7',
         'date': '2026-12-22',
         'content': [
