@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:fvp/fvp.dart' show FVPControllerExtensions;
 import 'package:go_router/go_router.dart';
+import 'package:image/image.dart' as img;
 import 'package:path_provider/path_provider.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:video_player/video_player.dart';
@@ -86,6 +87,8 @@ class _RemoteControlPageState extends ConsumerState<RemoteControlPage>
   DateTime _lastInference = DateTime.fromMillisecondsSinceEpoch(0);
   final Map<int, DateTime> _lastCaptureByClass = {};
   bool _decodingFrame = false; // 上一帧JPEG还在解码时跳过新帧
+  Timer? _h264RecogTimer; // H.264 模式定时取帧推理
+  Future<void> _snapshotChain = Future<void>.value(); // FVP 取帧串行化
 
   /// 本次识别会话（退出遥控器时同步到病虫害记录模块）
   late final String _sessionId =
@@ -135,6 +138,7 @@ class _RemoteControlPageState extends ConsumerState<RemoteControlPage>
     _vision.frameNotifier.removeListener(_onVisionFrame);
     _vision.dispose();
     _inference.dispose();
+    _h264RecogTimer?.cancel();
     _h264?.dispose();
     _h264UiTimer?.cancel();
     _relay?.dispose();
@@ -245,6 +249,7 @@ class _RemoteControlPageState extends ConsumerState<RemoteControlPage>
     } else {
       _h264?.pause();
     }
+    _syncH264RecogTimer();
   }
 
   /// H.264 画面（解码由 FVP/FFmpeg 完成）
@@ -394,6 +399,7 @@ class _RemoteControlPageState extends ConsumerState<RemoteControlPage>
       _recogOn = !_recogOn;
       if (!_recogOn) _lastResult = null;
     });
+    _syncH264RecogTimer();
     VoiceService.instance.speak(
       _recogOn ? '已开启病虫害识别' : '已关闭病虫害识别',
       priority: VoicePriority.status,
@@ -404,8 +410,9 @@ class _RemoteControlPageState extends ConsumerState<RemoteControlPage>
     }
   }
 
-  /// 图传JPEG帧到达：节流后解码 → 提交后台isolate推理
+  /// 图传JPEG帧到达：节流后解码 → 提交后台isolate推理（旧 JPEG 视觉板链路）
   Future<void> _onVisionFrame() async {
+    if (_useH264) return; // H.264 模式由 _onH264RecognitionTick 取帧
     if (!_recogOn || _decodingFrame) return;
     final now = DateTime.now();
     if (now.difference(_lastInference).inMilliseconds < _inferenceIntervalMs) {
@@ -435,17 +442,87 @@ class _RemoteControlPageState extends ConsumerState<RemoteControlPage>
         width: _model.inputSize,
         height: _model.inputSize,
       );
-      _inference.inferAsync(snapshot, (result) {
-        if (!mounted || !_recogOn) return;
-        setState(() => _lastResult = result);
-        _maybeSpeak(result);
-        _maybeCapture(result);
-      });
+      _submitInference(snapshot);
     } catch (e) {
       debugPrint('[RemoteControl] 图传帧解码失败: $e');
     } finally {
       _decodingFrame = false;
     }
+  }
+
+  /// H.264 模式定时取帧：FVP 解码画面 snapshot 直接返回 RGBA，
+  /// 按模型输入尺寸取一帧交给后台 isolate 推理。
+  Future<void> _onH264RecognitionTick() async {
+    if (!_recogOn || !_useH264 || _decodingFrame) return;
+    final controller = _h264;
+    if (controller == null || !controller.value.isInitialized) return;
+    if (!_inference.isLoaded || _inference.isBusy) return;
+    _lastInference = DateTime.now();
+    _decodingFrame = true;
+    try {
+      final size = _model.inputSize;
+      final rgba = await _requestH264Snapshot(size, size);
+      if (rgba == null ||
+          rgba.length < size * size * 4 ||
+          !_recogOn ||
+          !mounted) {
+        return;
+      }
+      final snapshot = FrameSnapshot.fromRgba(
+        rgba,
+        width: size,
+        height: size,
+      );
+      _submitInference(snapshot);
+    } catch (e) {
+      debugPrint('[RemoteControl] H.264 取帧失败: $e');
+    } finally {
+      _decodingFrame = false;
+    }
+  }
+
+  /// FVP 同一时刻只支持一个 snapshot 请求，连续调用会让前一个返回 null；
+  /// 队列化取帧，避免推理与命中采集互相取消。
+  Future<Uint8List?> _requestH264Snapshot(int width, int height) {
+    final completer = Completer<Uint8List?>();
+    _snapshotChain = _snapshotChain.then((_) async {
+      final controller = _h264;
+      if (controller == null || !controller.value.isInitialized) {
+        completer.complete(null);
+        return;
+      }
+      try {
+        final bytes = await controller
+            .snapshot(width: width, height: height)
+            .timeout(const Duration(seconds: 3));
+        completer.complete(bytes);
+      } catch (e) {
+        completer.completeError(e);
+      }
+    }).catchError((_) {});
+    return completer.future;
+  }
+
+  void _syncH264RecogTimer() {
+    if (_recogOn && _useH264) {
+      _h264RecogTimer ??= Timer.periodic(
+        const Duration(milliseconds: _inferenceIntervalMs),
+        (_) => _onH264RecognitionTick(),
+      );
+    } else {
+      _h264RecogTimer?.cancel();
+      _h264RecogTimer = null;
+    }
+  }
+
+  /// 提交推理并处理结果（JPEG / H.264 两条链路共用）
+  void _submitInference(FrameSnapshot snapshot) {
+    _inference.inferAsync(snapshot, (result) {
+      if (!mounted || !_recogOn) return;
+      setState(() => _lastResult = result);
+      _maybeSpeak(result);
+      _maybeCapture(result);
+    });
   }
 
   /// 识别到病虫害时语音播报（同一类别 10 秒内不重复，健康类别不播报）
@@ -480,7 +557,9 @@ class _RemoteControlPageState extends ConsumerState<RemoteControlPage>
     }
     _lastCaptureByClass[idx] = now;
 
-    final jpg = _vision.frameNotifier.value;
+    final jpg = _useH264
+        ? await _captureH264Jpeg()
+        : _vision.frameNotifier.value;
     if (jpg == null) return;
     try {
       final ysPath = await _ysStore.saveCapturedImage(_sessionId, jpg);
@@ -507,6 +586,32 @@ class _RemoteControlPageState extends ConsumerState<RemoteControlPage>
     } catch (e) {
       debugPrint('[RemoteControl] 采集失败: $e');
     }
+  }
+
+  /// H.264 模式命中采集：抓一帧较大尺寸的解码画面并编码为 JPEG
+  Future<Uint8List?> _captureH264Jpeg() async {
+    final controller = _h264;
+    if (controller == null || !controller.value.isInitialized) return null;
+    var width = controller.value.size.width.round();
+    var height = controller.value.size.height.round();
+    if (width <= 0 || height <= 0) return null;
+    final maxSide = width > height ? width : height;
+    if (maxSide > 1280) {
+      final scale = 1280 / maxSide;
+      width = (width * scale).round();
+      height = (height * scale).round();
+    }
+    final rgba = await _requestH264Snapshot(width, height);
+    if (rgba == null || rgba.length < width * height * 4) return null;
+    final image = img.Image.fromBytes(
+      width: width,
+      height: height,
+      bytes: rgba.buffer,
+      bytesOffset: rgba.offsetInBytes,
+      numChannels: 4,
+      order: img.ChannelOrder.rgba,
+    );
+    return Uint8List.fromList(img.encodeJpg(image, quality: 85));
   }
 
   /// 退出遥控器：本次识别数据自动同步到 病虫害记录 模块
