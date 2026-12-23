@@ -1373,6 +1373,15 @@ class VersionInfoPage extends ConsumerWidget {
   List<Widget> _buildUpdateHistory() {
     final histories = [
       {
+        'version': 'v3.14.1',
+        'date': '2026-12-23',
+        'content': [
+          '修复 3.14.0 部分机型打开即闪退：移除与相机库 CameraX 版本冲突的扫码组件',
+          '处方单扫码改为拍照识别，不再依赖 Google MLKit，安装包体积同步回落',
+          '二维码生成、分享、添加到我的处方单、生成飞行预设等功能保持不变',
+        ],
+      },
+      {
         'version': 'v3.14.0',
         'date': '2026-12-23',
         'content': [

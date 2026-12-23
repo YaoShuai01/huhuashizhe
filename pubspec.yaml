@@ -1,7 +1,7 @@
 name: huhuashizhe
 description: "护花使者 - 智能植保无人机操控APP"
 publish_to: 'none'
-version: 3.14.0+172
+version: 3.14.1+173
 
 environment:
   sdk: ^3.7.2
@@ -34,9 +34,9 @@ dependencies:
   # P4 图传：FVP 作为 video_player 的 FFmpeg 后端，播放裸 H.264 over HTTP
   video_player: ^2.9.2
   fvp: ^0.40.0
-  # 作业处方单：二维码生成与扫码分享
+  # 作业处方单：二维码生成（纯 Dart）与拍照解码
   qr_flutter: 4.1.0
-  mobile_scanner: 5.2.3
+  zxing2: ^0.2.4
 
 dev_dependencies:
   flutter_test:
