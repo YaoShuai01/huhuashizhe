@@ -34,6 +34,9 @@ dependencies:
   # P4 图传：FVP 作为 video_player 的 FFmpeg 后端，播放裸 H.264 over HTTP
   video_player: ^2.9.2
   fvp: ^0.40.0
+  # 作业处方单：二维码生成与扫码分享
+  qr_flutter: 4.1.0
+  mobile_scanner: 5.2.3
 
 dev_dependencies:
   flutter_test:

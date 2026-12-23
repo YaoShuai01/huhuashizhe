@@ -20,6 +20,8 @@ import '../../features/mine/pages/mine_sub_pages.dart';
 import '../../features/settings/pages/settings_page.dart';
 import '../../features/ai_chat/pages/ai_chat_page.dart';
 import '../../features/data_center/pages/data_center_page.dart';
+import '../../features/prescription/pages/prescription_list_page.dart';
+import '../../features/prescription/pages/prescription_scan_page.dart';
 import '../../features/data_center/pages/data_list_page.dart';
 import '../../features/data_center/data_module_config.dart';
 import '../../features/remote_control/pages/remote_control_page.dart';
@@ -110,9 +112,12 @@ final appRouter = GoRouter(
       path: '/presets/form',
       parentNavigatorKey: _rootNavigatorKey,
       builder: (context, state) {
-        final existingPreset = state.extra as Map<String, dynamic>?;
-        return existingPreset != null
-            ? PresetFormPage(existingPreset: existingPreset)
+        final extra = state.extra as Map<String, dynamic>?;
+        if (extra != null && extra['__prefill'] == true) {
+          return PresetFormPage(prefill: extra);
+        }
+        return extra != null
+            ? PresetFormPage(existingPreset: extra)
             : const PresetFormPage();
       },
     ),
@@ -123,6 +128,16 @@ final appRouter = GoRouter(
         final preset = state.extra as Map<String, dynamic>;
         return PresetTuningPage(preset: preset);
       },
+    ),
+    GoRoute(
+      path: '/prescriptions',
+      parentNavigatorKey: _rootNavigatorKey,
+      builder: (context, state) => const PrescriptionListPage(),
+    ),
+    GoRoute(
+      path: '/prescriptions/scan',
+      parentNavigatorKey: _rootNavigatorKey,
+      builder: (context, state) => const PrescriptionScanPage(),
     ),
     GoRoute(
       path: '/services/classroom',

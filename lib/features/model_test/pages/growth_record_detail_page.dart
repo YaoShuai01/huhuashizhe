@@ -3,13 +3,20 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/theme/app_theme.dart';
+import '../../../providers/weather_provider.dart';
 import '../../../services/ai_chat_service.dart';
 import '../../../services/ai_suggestion_worker.dart';
 import '../../../services/growth_record_store.dart';
 import '../../../services/voice_service.dart';
 import '../../../services/ys_image_store.dart';
+import '../../cloud_farming/models/cloud_models.dart';
+import '../../cloud_farming/services/cloud_farm_controller.dart';
+import '../../prescription/models/prescription_models.dart';
+import '../../prescription/pages/prescription_page.dart';
+import '../../prescription/services/prescription_store.dart';
 import '../widgets/zoomable_image_viewer.dart';
 
 /// 生长检测记录详情页
@@ -191,6 +198,9 @@ class _GrowthRecordDetailPageState extends State<GrowthRecordDetailPage> {
           else
             ...record.problems.map(_buildProblemCard),
           const SizedBox(height: 16),
+          // 作业处方单（病虫害种类下方、AI建议上方）
+          _buildPrescriptionCard(record),
+          const SizedBox(height: 12),
           // AI处理建议（放最后，完整展示）
           _buildAiCard(record),
           const SizedBox(height: 16),
@@ -327,6 +337,129 @@ class _GrowthRecordDetailPageState extends State<GrowthRecordDetailPage> {
             ),
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildPrescriptionCard(GrowthRecord record) {
+    final existing = PrescriptionStore.instance.mineForRecord(record.id);
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: const Color(0xFFDDE7E0)),
+      ),
+      child: Row(
+        children: [
+          Container(
+            width: 40,
+            height: 40,
+            decoration: BoxDecoration(
+              color: AppColors.primary.withValues(alpha: 0.1),
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: const Icon(Icons.receipt_long_outlined,
+                color: AppColors.primary, size: 22),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text('作业处方单',
+                    style:
+                        TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
+                const SizedBox(height: 3),
+                Text(
+                  existing == null
+                      ? '结合田块、天气与病虫害生成飞防处方'
+                      : '${existing.id} · ${existing.dateText}',
+                  style:
+                      TextStyle(fontSize: 11, color: context.palette.textHint),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          ElevatedButton(
+            onPressed: () => _openPrescription(record),
+            child: Text(existing == null ? '生成处方单' : '查看处方单',
+                style: const TextStyle(fontSize: 12)),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _openPrescription(GrowthRecord record) async {
+    final existing = PrescriptionStore.instance.mineForRecord(record.id);
+    if (existing != null) {
+      await Navigator.push(
+        context,
+        MaterialPageRoute(builder: (_) => PrescriptionPage(data: existing)),
+      );
+      if (mounted) setState(() {});
+      return;
+    }
+
+    final container = ProviderScope.containerOf(context, listen: false);
+    final farm = container.read(cloudFarmProvider);
+    final plots = farm.state.plots.where((p) => p.cropId != null).toList();
+    CloudPlot? plot;
+    if (plots.length == 1) {
+      plot = plots.first;
+    } else if (plots.length > 1) {
+      plot = await _pickPlot(plots);
+      if (plot == null) return;
+    }
+
+    final weather = container.read(weatherProvider).valueOrNull;
+    final data = PrescriptionBuilder.build(
+      record: record,
+      farm: farm,
+      plot: plot,
+      fallbackWeather: weather,
+    );
+    PrescriptionStore.instance.saveMine(data);
+    if (!mounted) return;
+    await Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => PrescriptionPage(data: data)),
+    );
+    if (mounted) setState(() {});
+  }
+
+  Future<CloudPlot?> _pickPlot(List<CloudPlot> plots) {
+    return showModalBottomSheet<CloudPlot>(
+      context: context,
+      showDragHandle: true,
+      builder: (sheetContext) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Padding(
+              padding: EdgeInsets.fromLTRB(16, 4, 16, 8),
+              child: Text('选择本次作业的田块',
+                  style:
+                      TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
+            ),
+            for (final plot in plots)
+              ListTile(
+                leading: const Icon(Icons.crop_free,
+                    color: AppColors.primary, size: 20),
+                title: Text(
+                  '${plot.name} · ${CloudSeed.crops[plot.cropId]?.name ?? '未知作物'}',
+                  style: const TextStyle(fontSize: 14),
+                ),
+                subtitle: Text('${plot.area.toStringAsFixed(1)} 亩',
+                    style: const TextStyle(fontSize: 11.5)),
+                trailing: const Icon(Icons.chevron_right, size: 18),
+                onTap: () => Navigator.pop(sheetContext, plot),
+              ),
+            const SizedBox(height: 8),
+          ],
+        ),
       ),
     );
   }

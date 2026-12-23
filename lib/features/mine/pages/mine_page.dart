@@ -157,6 +157,13 @@ class MinePage extends StatelessWidget {
             ),
             _buildMenuItem(
               context,
+              icon: Icons.receipt_long_outlined,
+              title: '我的处方单',
+              subtitle: '我生成的与别人分享的作业处方单',
+              onTap: () => context.push('/prescriptions'),
+            ),
+            _buildMenuItem(
+              context,
               icon: Icons.notifications_none,
               title: '消息提醒',
               subtitle: '版本公告、帖子回复与版务通知',

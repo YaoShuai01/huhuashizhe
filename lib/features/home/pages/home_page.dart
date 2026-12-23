@@ -26,6 +26,11 @@ class HomePage extends ConsumerWidget {
         title: const Text('护花使者'),
         actions: [
           IconButton(
+            tooltip: '识别处方单二维码',
+            icon: const Icon(Icons.qr_code_scanner_rounded),
+            onPressed: () => context.push('/prescriptions/scan'),
+          ),
+          IconButton(
             icon: const Icon(Icons.notifications_outlined),
             onPressed: () => context.push('/notification'),
           ),
