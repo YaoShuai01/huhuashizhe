@@ -6,7 +6,10 @@ import '../../../providers/preset_provider.dart';
 class PresetFormPage extends ConsumerStatefulWidget {
   final Map<String, dynamic>? existingPreset;
 
-  const PresetFormPage({super.key, this.existingPreset});
+  /// 预填参数（如处方单“添加飞行预设”），保存时作为新预设
+  final Map<String, dynamic>? prefill;
+
+  const PresetFormPage({super.key, this.existingPreset, this.prefill});
 
   @override
   ConsumerState<PresetFormPage> createState() => _PresetFormPageState();
@@ -21,15 +24,15 @@ class _PresetFormPageState extends ConsumerState<PresetFormPage> {
   late double _sprayVolume;
   late double _sprayWidth;
 
-  final _cropTypes = ['水稻', '小麦', '玉米', '棉花', '果树', '蔬菜', '茶叶', '油菜'];
-  final _operationTypes = ['杀虫', '除草', '施肥', '播种', '调节'];
+  late List<String> _cropTypes;
+  late List<String> _operationTypes;
 
   bool get isEditing => widget.existingPreset != null;
 
   @override
   void initState() {
     super.initState();
-    final p = widget.existingPreset;
+    final p = widget.existingPreset ?? widget.prefill;
     _nameCtrl = TextEditingController(text: p?['name'] ?? '');
     _cropType = p?['cropType'] ?? '水稻';
     _operationType = p?['operationType'] ?? '杀虫';
@@ -37,6 +40,14 @@ class _PresetFormPageState extends ConsumerState<PresetFormPage> {
     _flightSpeed = (p?['flightSpeed'] ?? 5.0).toDouble();
     _sprayVolume = (p?['sprayVolume'] ?? 1.5).toDouble();
     _sprayWidth = (p?['sprayWidth'] ?? 6.0).toDouble();
+
+    _cropTypes = ['水稻', '小麦', '玉米', '棉花', '果树', '蔬菜', '茶叶', '油菜'];
+    _operationTypes = ['杀虫', '除草', '施肥', '播种', '调节'];
+    // 允许来自处方单的作物/作业类型不在默认列表内
+    if (!_cropTypes.contains(_cropType)) _cropTypes.add(_cropType);
+    if (!_operationTypes.contains(_operationType)) {
+      _operationTypes.add(_operationType);
+    }
   }
 
   void _save() {
