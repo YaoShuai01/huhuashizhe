@@ -1373,6 +1373,16 @@ class VersionInfoPage extends ConsumerWidget {
   List<Widget> _buildUpdateHistory() {
     final histories = [
       {
+        'version': 'v3.14.0',
+        'date': '2026-12-23',
+        'content': [
+          '新增作业处方单：病虫害记录可一键生成处方，含药剂配比、飞行高度/速度/亩用量/喷幅，可保存与再次编辑',
+          '处方单支持二维码分享：主页右上角扫码查看分享人处方，可添加到我的处方单或一键生成飞行预设',
+          '「我的」新增我的处方单，分我生成的与他人分享的两栏',
+          '飞行预设表单支持从处方单预填参数，作物与作业类型不在默认列表时自动补入',
+        ],
+      },
+      {
         'version': 'v3.13.9',
         'date': '2026-12-22',
         'content': [
