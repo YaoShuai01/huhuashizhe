@@ -1373,6 +1373,15 @@ class VersionInfoPage extends ConsumerWidget {
   List<Widget> _buildUpdateHistory() {
     final histories = [
       {
+        'version': 'v3.14.3',
+        'date': '2026-12-24',
+        'content': [
+          '预约选择飞手改为服务器飞手名册：新登记飞手自动同步，历史订单自动补交服务器',
+          '处方单扫码恢复实时识别：摄像头画面逐帧解码，对准二维码即可自动识别',
+          '扫码页新增打开失败重试提示，手电筒按钮状态同步',
+        ],
+      },
+      {
         'version': 'v3.14.2',
         'date': '2026-12-24',
         'content': [
