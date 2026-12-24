@@ -972,6 +972,46 @@ async function ensureSchema() {
       "ALTER TABLE forum_messages ADD COLUMN reply_id BIGINT UNSIGNED DEFAULT NULL COMMENT '关联评论 id，用于消息跳转到具体楼层' AFTER post_id",
     );
   }
+
+  // 飞手名册：老库可能没有这张表或没有定位列，启动时补齐
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS pilot_profiles (
+      user_id      INT UNSIGNED  NOT NULL,
+      real_name    VARCHAR(50)   NOT NULL DEFAULT '',
+      phone        CHAR(11)      NOT NULL DEFAULT '',
+      region       VARCHAR(100)  NOT NULL DEFAULT '',
+      drone_model  VARCHAR(50)   NOT NULL DEFAULT '',
+      price_per_mu DECIMAL(10, 2) NOT NULL DEFAULT 8.00,
+      years        INT           NOT NULL DEFAULT 0,
+      lat          DECIMAL(10, 7) DEFAULT NULL,
+      lng          DECIMAL(10, 7) DEFAULT NULL,
+      updated_at   DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP
+                                 ON UPDATE CURRENT_TIMESTAMP,
+      PRIMARY KEY (user_id),
+      KEY idx_pilot_updated (updated_at DESC),
+      CONSTRAINT fk_pilot_user FOREIGN KEY (user_id)
+        REFERENCES users (id) ON DELETE CASCADE
+    ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci
+      COMMENT = '飞手名册'
+  `);
+  const [pilotColumns] = await pool.query(
+    `SELECT COLUMN_NAME
+       FROM information_schema.COLUMNS
+      WHERE TABLE_SCHEMA = DATABASE()
+        AND TABLE_NAME = 'pilot_profiles'
+        AND COLUMN_NAME IN ('lat', 'lng')`,
+  );
+  const pilotExisting = new Set(pilotColumns.map((column) => column.COLUMN_NAME));
+  if (!pilotExisting.has('lat')) {
+    await pool.query(
+      "ALTER TABLE pilot_profiles ADD COLUMN lat DECIMAL(10, 7) DEFAULT NULL COMMENT '登记定位纬度' AFTER years",
+    );
+  }
+  if (!pilotExisting.has('lng')) {
+    await pool.query(
+      "ALTER TABLE pilot_profiles ADD COLUMN lng DECIMAL(10, 7) DEFAULT NULL COMMENT '登记定位经度' AFTER lat",
+    );
+  }
 }
 
 await ensureSchema().catch((error) => {

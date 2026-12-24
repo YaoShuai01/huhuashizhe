@@ -16,7 +16,7 @@ import 'package:huhuashizhe/features/services/pages/pilot_profile_page.dart';
 import 'package:huhuashizhe/features/services/pages/pilot_workbench_page.dart';
 import 'package:huhuashizhe/features/services/pages/services_page.dart';
 
-/// 飞手列表来自服务器名册，测试里注入三位已登记的飞手
+/// 飞手列表来自服务器名册，测试里注入三位已登记的飞手（带定位，便于验证距离排序）
 const List<PilotSummary> _testPilots = [
   PilotSummary(
     userId: 101,
@@ -24,6 +24,8 @@ const List<PilotSummary> _testPilots = [
     region: '监利市新沟镇',
     pricePerMu: 8,
     doneCount: 32,
+    lat: 30.05,
+    lng: 120.00,
   ),
   PilotSummary(
     userId: 102,
@@ -31,6 +33,8 @@ const List<PilotSummary> _testPilots = [
     region: '监利市朱河镇',
     pricePerMu: 7,
     doneCount: 20,
+    lat: 30.02,
+    lng: 120.00,
   ),
   PilotSummary(
     userId: 103,
@@ -38,6 +42,8 @@ const List<PilotSummary> _testPilots = [
     region: '监利市尺八镇',
     pricePerMu: 6,
     doneCount: 15,
+    lat: 30.01,
+    lng: 120.00,
   ),
 ];
 
@@ -67,6 +73,9 @@ void main() {
     BookingOrderStore.remoteEnabled = false;
     PilotRosterStore.remoteEnabled = false;
     PilotRosterStore.instance.debugSetPilots(_testPilots);
+    // 注入农户定位，飞手距离才可计算
+    BookingPage.debugMyLat = 30.00;
+    BookingPage.debugMyLng = 120.00;
     AuthSession.instance.signOut();
     LocalDatabase().remove('booking_role');
     LocalDatabase().remove('booking_orders');
@@ -77,6 +86,8 @@ void main() {
     BookingOrderStore.instance.api = BookingApi();
     PilotRosterStore.remoteEnabled = true;
     PilotRosterStore.instance.debugSetPilots(const <PilotSummary>[]);
+    BookingPage.debugMyLat = null;
+    BookingPage.debugMyLng = null;
     AuthSession.instance.signOut();
   });
 
@@ -240,22 +251,38 @@ void main() {
     expect(find.text('￥2.40'), findsOneWidget);
   });
 
-  testWidgets('飞手列表来自服务器名册，选中后带出该飞手报价', (tester) async {
+  testWidgets('飞手列表来自服务器名册，可按距离/单价单向箭头排序', (tester) async {
     await tester.pumpWidget(const MaterialApp(home: BookingPage()));
     await tester.pumpAndSettle();
 
-    // 平台派单 + 三位已登记飞手，不显示排行榜式的提示与排序按钮
+    // 平台派单 + 三位已登记飞手，不再显示排行榜式的提示文字
     expect(find.text('平台派单'), findsOneWidget);
     expect(find.text('李师傅'), findsOneWidget);
     expect(find.textContaining('监利市新沟镇'), findsOneWidget);
+    expect(find.textContaining('距你'), findsWidgets);
     expect(find.textContaining('暂无飞手'), findsNothing);
-    expect(find.text('接单数'), findsNothing);
-    expect(find.text('单价'), findsNothing);
+    expect(find.textContaining('已接'), findsNothing);
 
-    // 名册顺序即服务器顺序：接单多的李师傅在前
+    // 默认按距离升序：最近的赵师傅在最前
+    expect(
+      tester.getTopLeft(find.text('赵师傅')).dy,
+      lessThan(tester.getTopLeft(find.text('李师傅')).dy),
+    );
+
+    // 再点「距离」切成降序：最远的李师傅移到最前
+    await tester.tap(find.byKey(const ValueKey('sort-距离')));
+    await tester.pumpAndSettle();
     expect(
       tester.getTopLeft(find.text('李师傅')).dy,
       lessThan(tester.getTopLeft(find.text('赵师傅')).dy),
+    );
+
+    // 点「单价」按升序：6 元/亩的赵师傅在最前
+    await tester.tap(find.byKey(const ValueKey('sort-单价')));
+    await tester.pumpAndSettle();
+    expect(
+      tester.getTopLeft(find.text('赵师傅')).dy,
+      lessThan(tester.getTopLeft(find.text('李师傅')).dy),
     );
 
     // 选中飞手后单价自动带出该飞手的报价

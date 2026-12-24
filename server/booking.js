@@ -133,6 +133,8 @@ const PILOT_FIELDS = `
   pp.drone_model,
   pp.price_per_mu,
   pp.years,
+  pp.lat,
+  pp.lng,
   (SELECT COUNT(*) FROM booking_orders o WHERE o.accepted_by = pp.user_id)
     AS done_count
 `;
@@ -152,6 +154,9 @@ function toPilotJson(row, { self = false } = {}) {
     pricePerMu: Number(row.price_per_mu),
     years: Number(row.years ?? 0),
     doneCount: Number(row.done_count ?? 0),
+    // 飞手登记时的定位，用于农户端按距离排序；没定位时返回 null
+    lat: row.lat == null ? null : Number(row.lat),
+    lng: row.lng == null ? null : Number(row.lng),
   };
   if (self) {
     data.realName = row.real_name ?? '';
@@ -169,6 +174,19 @@ async function findPilot(userId) {
   return rows.length > 0 ? toPilotJson(rows[0], { self: true }) : null;
 }
 
+/** 读取可选的定位坐标，非法或未传时返回 null（保留库里原值） */
+function parseCoords(body = {}) {
+  const lat = Number(body.lat);
+  const lng = Number(body.lng);
+  const valid =
+    Number.isFinite(lat) &&
+    Number.isFinite(lng) &&
+    Math.abs(lat) <= 90 &&
+    Math.abs(lng) <= 180 &&
+    !(lat === 0 && lng === 0);
+  return valid ? { lat, lng } : { lat: null, lng: null };
+}
+
 /** 校验飞手资料：区域与报价必填，机型与姓名选填 */
 function parsePilotBody(body = {}) {
   const realName = clip(body.realName, 50);
@@ -177,6 +195,7 @@ function parsePilotBody(body = {}) {
   const phone = clip(body.phone, 11);
   const price = Number(body.pricePerMu);
   const years = Number(body.years ?? 0);
+  const { lat, lng } = parseCoords(body);
 
   if (!region) throw badRequest('请填写服务区域');
   if (phone && !/^1\d{10}$/.test(phone)) {
@@ -188,7 +207,7 @@ function parsePilotBody(body = {}) {
   if (!Number.isInteger(years) || years < 0 || years > 80) {
     throw badRequest('请填写正确的从业年限');
   }
-  return { realName, region, droneModel, phone, price, years };
+  return { realName, region, droneModel, phone, price, years, lat, lng };
 }
 
 export function registerBookingRoutes(app) {
@@ -215,6 +234,15 @@ export function registerBookingRoutes(app) {
         'INSERT IGNORE INTO pilot_profiles (user_id) VALUES (?)',
         [userId],
       );
+      // 有定位就顺手补上，用于农户端按距离排序（已有坐标不覆盖）
+      const { lat, lng } = parseCoords(req.body);
+      if (lat != null) {
+        await pool.execute(
+          `UPDATE pilot_profiles SET lat = ?, lng = ?
+            WHERE user_id = ? AND (lat IS NULL OR lng IS NULL)`,
+          [lat, lng, userId],
+        );
+      }
       res.json({ profile: await findPilot(userId) });
     }),
   );
@@ -236,15 +264,17 @@ export function registerBookingRoutes(app) {
       const data = parsePilotBody(req.body);
       await pool.execute(
         `INSERT INTO pilot_profiles
-           (user_id, real_name, phone, region, drone_model, price_per_mu, years)
-         VALUES (?, ?, ?, ?, ?, ?, ?)
+           (user_id, real_name, phone, region, drone_model, price_per_mu, years, lat, lng)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON DUPLICATE KEY UPDATE
            real_name = VALUES(real_name),
            phone = VALUES(phone),
            region = VALUES(region),
            drone_model = VALUES(drone_model),
            price_per_mu = VALUES(price_per_mu),
-           years = VALUES(years)`,
+           years = VALUES(years),
+           lat = COALESCE(VALUES(lat), lat),
+           lng = COALESCE(VALUES(lng), lng)`,
         [
           userId,
           data.realName,
@@ -253,6 +283,8 @@ export function registerBookingRoutes(app) {
           data.droneModel,
           data.price,
           data.years,
+          data.lat,
+          data.lng,
         ],
       );
       res.json({ profile: await findPilot(userId) });
