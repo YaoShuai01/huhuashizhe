@@ -10,6 +10,7 @@ import '../../features/services/pages/booking_page.dart';
 import '../../features/services/pages/booking_role_page.dart';
 import '../../features/services/pages/pilot_profile_page.dart';
 import '../../features/services/pages/pilot_workbench_page.dart';
+import '../../features/services/pages/my_bookings_page.dart';
 import '../../features/mine/pages/mine_page.dart';
 import '../../features/presets/widgets/preset_form_page.dart';
 import '../../features/presets/widgets/preset_tuning_page.dart';
@@ -53,6 +54,22 @@ final _rootNavigatorKey = GlobalKey<NavigatorState>();
 /// 获取根导航器key（供更新弹窗等全局弹窗使用）
 GlobalKey<NavigatorState> get rootNavigatorKey => _rootNavigatorKey;
 
+/// 全局路由表（GoRouter）。
+///
+/// 结构分两层：
+/// - 前 4 个 [StatefulShellBranch] 对应底部导航的 4 个主 Tab：
+///   首页 / 数据管理 / 社区 / 我的。使用 [StatefulShellRoute.indexedStack]
+///   保留各 Tab 的页面栈和滚动状态，切 Tab 不会重建页面；
+/// - 其余页面全部挂在根导航器（`parentNavigatorKey: _rootNavigatorKey`）上，
+///   属于全屏二级页，进入后不显示底部导航栏。
+///
+/// 传参约定：
+/// - 复杂对象/回调走 `state.extra`（如帖子详情、预设、数据模块配置）；
+/// - 需要可分享、可回跳的标识走路径参数或 query，
+///   如 `/cloud-farm/plot/:id`、`/forum/post?reply=<评论id>`。
+///
+/// 注意：ShellRoute 内部页面跳转 Shell 外部路由时，使用
+/// `GoRouter.of(context)` 或根导航器，避免被限制在当前分支导航器内。
 final appRouter = GoRouter(
   navigatorKey: _rootNavigatorKey,
   initialLocation: '/home',
@@ -62,6 +79,7 @@ final appRouter = GoRouter(
         return AppShell(navigationShell: navigationShell);
       },
       branches: [
+        // Tab 1：首页（设备状态、天气、快捷入口）
         StatefulShellBranch(
           routes: [
             GoRoute(
@@ -71,6 +89,7 @@ final appRouter = GoRouter(
             ),
           ],
         ),
+        // Tab 2：数据管理（预设、作业记录、农事数据等通用 CRUD）
         StatefulShellBranch(
           routes: [
             GoRoute(
@@ -81,6 +100,7 @@ final appRouter = GoRouter(
             ),
           ],
         ),
+        // Tab 3：社区（小课堂、飞防预约、论坛入口）
         StatefulShellBranch(
           routes: [
             GoRoute(
@@ -91,6 +111,7 @@ final appRouter = GoRouter(
             ),
           ],
         ),
+        // Tab 4：我的（账号、设备、设置、帮助）
         StatefulShellBranch(
           routes: [
             GoRoute(
@@ -103,6 +124,7 @@ final appRouter = GoRouter(
       ],
     ),
     // 子页面路由（位于 ShellRoute 外部，不显示底部导航栏）
+    // ---- 预设管理（列表、新建/编辑、整定）----
     GoRoute(
       path: '/presets',
       parentNavigatorKey: _rootNavigatorKey,
@@ -171,6 +193,7 @@ final appRouter = GoRouter(
       parentNavigatorKey: _rootNavigatorKey,
       builder: (context, state) => const PilotProfilePage(),
     ),
+    // ---- 小课堂课程详情 ----
     GoRoute(
       path: '/classroom/course',
       parentNavigatorKey: _rootNavigatorKey,
@@ -187,6 +210,7 @@ final appRouter = GoRouter(
         );
       },
     ),
+    // ---- 作业规划 / GPS 测速 / 登录 ----
     GoRoute(
       path: '/mission/map',
       parentNavigatorKey: _rootNavigatorKey,
@@ -205,6 +229,7 @@ final appRouter = GoRouter(
       parentNavigatorKey: _rootNavigatorKey,
       builder: (context, state) => const LoginPage(),
     ),
+    // ---- 社区论坛（首页、分区、发帖、我的帖子、消息、详情、收藏）----
     GoRoute(
       path: '/forum',
       parentNavigatorKey: _rootNavigatorKey,
@@ -248,10 +273,16 @@ final appRouter = GoRouter(
       parentNavigatorKey: _rootNavigatorKey,
       builder: (context, state) => const ForumFavoritesPage(),
     ),
+    // ---- 我的二级页（账号、设备、设置、法律、帮助、反馈、关于、版本）----
     GoRoute(
       path: '/mine/account',
       parentNavigatorKey: _rootNavigatorKey,
       builder: (context, state) => const AccountPage(),
+    ),
+    GoRoute(
+      path: '/mine/bookings',
+      parentNavigatorKey: _rootNavigatorKey,
+      builder: (context, state) => const MyBookingsPage(),
     ),
     GoRoute(
       path: '/mine/device',
@@ -324,6 +355,7 @@ final appRouter = GoRouter(
       parentNavigatorKey: _rootNavigatorKey,
       builder: (context, state) => const MissionHistoryPage(),
     ),
+    // ---- 遥控 / AI 植保助手 / 病虫害模型测试与识别记录 ----
     GoRoute(
       path: '/remote-control',
       parentNavigatorKey: _rootNavigatorKey,
@@ -352,6 +384,7 @@ final appRouter = GoRouter(
         return DataListPage(config: config);
       },
     ),
+    // ---- 轮协排班（密钥门禁、排班表、编辑、消息）----
     GoRoute(
       path: '/schedule',
       parentNavigatorKey: _rootNavigatorKey,
@@ -372,6 +405,7 @@ final appRouter = GoRouter(
       parentNavigatorKey: _rootNavigatorKey,
       builder: (context, state) => const ScheduleMessagesPage(),
     ),
+    // ---- 田哨预警 / 田哨农场 / 云种植（田块、种植向导、详情、远程）----
     GoRoute(
       path: '/sentinel',
       parentNavigatorKey: _rootNavigatorKey,
@@ -419,6 +453,10 @@ final appRouter = GoRouter(
   ],
 );
 
+/// 四个主 Tab 的外壳：底部导航（手机）或左侧导航栏（平板）。
+///
+/// 平板模式由设置页开关 + 屏幕方向 + 最短边 >= 600 共同决定，
+/// 见 [LayoutScope.useTablet]。
 class AppShell extends StatelessWidget {
   final StatefulNavigationShell navigationShell;
 

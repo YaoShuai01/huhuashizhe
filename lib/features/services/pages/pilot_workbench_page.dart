@@ -6,6 +6,7 @@ import 'package:go_router/go_router.dart';
 import '../../../core/accessibility/elder_care_reader.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../services/voice_service.dart';
+import '../data/booking_api.dart';
 import '../data/booking_orders.dart';
 import '../data/booking_role.dart';
 import '../widgets/booking_role_switch.dart';
@@ -31,6 +32,19 @@ class _PilotWorkbenchPageState extends State<PilotWorkbenchPage> {
   void initState() {
     super.initState();
     _store.addListener(_onOrdersChanged);
+    // 进入工作台先拉取全部农户订单，保证不同飞手看到同一份数据
+    _refresh();
+  }
+
+  Future<void> _refresh() async {
+    try {
+      await _store.refresh();
+    } on BookingException catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(content: Text(error.message)));
+    }
   }
 
   @override
@@ -49,7 +63,16 @@ class _PilotWorkbenchPageState extends State<PilotWorkbenchPage> {
       builder: (context) => _AcceptOrderDialog(order: order),
     );
     if (confirmed != true || !mounted) return;
-    _store.accept(order.id);
+    try {
+      await _store.accept(order.id);
+    } on BookingException catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(content: Text(error.message)));
+      return;
+    }
+    if (!mounted) return;
     // 接单成功后语音播报当前接单总数，飞手作业时无需看屏幕
     VoiceService.instance.speak(
       '您已成功接单，现接${_store.acceptedOrders.length}单',
@@ -90,7 +113,16 @@ class _PilotWorkbenchPageState extends State<PilotWorkbenchPage> {
       ),
     );
     if (confirmed != true || !mounted) return;
-    _store.cancel(order.id);
+    try {
+      await _store.cancel(order.id);
+    } on BookingException catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(content: Text(error.message)));
+      return;
+    }
+    if (!mounted) return;
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
       ..showSnackBar(
@@ -127,8 +159,11 @@ class _PilotWorkbenchPageState extends State<PilotWorkbenchPage> {
           ),
         ],
       ),
-      body: ListView(
+      body: RefreshIndicator(
+        onRefresh: _refresh,
+        child: ListView(
         padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
+        physics: const AlwaysScrollableScrollPhysics(),
         children: [
           Card(
             margin: EdgeInsets.zero,
@@ -193,6 +228,7 @@ class _PilotWorkbenchPageState extends State<PilotWorkbenchPage> {
           else
             for (final order in _accepted) _acceptedCard(order),
         ],
+      ),
       ),
     );
   }
@@ -314,6 +350,10 @@ class _PilotWorkbenchPageState extends State<PilotWorkbenchPage> {
               ),
               const SizedBox(height: 4),
               _infoRow(Icons.flight_takeoff, '指定飞手：${order.pilotName}'),
+              if (order.ownerName.isNotEmpty) ...[
+                const SizedBox(height: 4),
+                _infoRow(Icons.person_pin_circle_outlined, '下单人：${order.ownerName}'),
+              ],
               if (order.note.isNotEmpty) ...[
                 const SizedBox(height: 4),
                 _infoRow(Icons.notes, '备注：${order.note}'),

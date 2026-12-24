@@ -505,8 +505,8 @@ class _AccountPageState extends State<AccountPage> {
       _toast('昵称不能为空');
       return;
     }
-    if (nickname.runes.length < 5 || nickname.runes.length > 6) {
-      _toast('昵称需为 5-6 个字');
+    if (nickname.runes.length > 6) {
+      _toast('昵称最多 6 个字');
       return;
     }
     final session = AuthSession.instance;
@@ -595,7 +595,7 @@ class _AccountPageState extends State<AccountPage> {
               decoration: const InputDecoration(
                 labelText: '昵称',
                 hintText: '请输入昵称',
-                helperText: '昵称需为 5-6 个字',
+                helperText: '昵称最多 6 个字',
               ),
             ),
             const SizedBox(height: 24),

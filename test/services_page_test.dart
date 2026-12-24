@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 import 'package:huhuashizhe/data/local_database.dart';
 import 'package:huhuashizhe/features/classroom/pages/classroom_page.dart';
+import 'package:huhuashizhe/features/services/data/booking_orders.dart';
 import 'package:huhuashizhe/features/services/pages/booking_page.dart';
 import 'package:huhuashizhe/features/services/pages/booking_role_page.dart';
 import 'package:huhuashizhe/features/services/pages/pilot_profile_page.dart';
@@ -11,8 +12,14 @@ import 'package:huhuashizhe/features/services/pages/services_page.dart';
 
 void main() {
   setUp(() {
+    // 组件测试不连真实服务器，订单走本地存储
+    BookingOrderStore.remoteEnabled = false;
     LocalDatabase().remove('booking_role');
     LocalDatabase().remove('booking_orders');
+  });
+
+  tearDown(() {
+    BookingOrderStore.remoteEnabled = true;
   });
 
   testWidgets('服务页展示小课堂板块并可进入小课堂', (tester) async {

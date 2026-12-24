@@ -1,3 +1,21 @@
+/**
+ * 「护花使者」论坛后端主入口（Express + MySQL，默认端口 3000）
+ *
+ * 结构：
+ * - /api/auth/*                账号注册、登录、改名（见 auth.js）
+ * - /api/asr                   方言语音识别（见 asr.js）
+ * - /api/uploads               图片 / 语音上传
+ * - /api/posts、/api/replies   帖子、评论/语音评论、点赞、收藏、精选、删除
+ * - /api/reports               投诉举报
+ * - /api/messages              站内消息提醒（评论/点赞/收藏触发）
+ *
+ * 统一安全约定：
+ * - 身份一律来自 Authorization: Bearer <token>（token.js 的 HMAC 令牌），
+ *   请求体或查询参数里自称的 userId 不作为身份依据，避免越权
+ * - 全部 SQL 使用占位符（pool.execute），不拼接用户输入，杜绝 SQL 注入
+ * - 所有异步路由用 asyncHandler 包裹，异常交给文件末尾的统一错误处理中间件
+ * - 启动时 ensureSchema() 幂等补齐新增字段，老库无需手工迁移
+ */
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -10,6 +28,7 @@ import { isAdminUserId } from './admin.js';
 import { findBannedWord } from './blocklist.js';
 import { currentUserId } from './token.js';
 import { registerAsrRoutes } from './asr.js';
+import { registerBookingRoutes } from './booking.js';
 import { pool } from './db.js';
 
 const app = express();
@@ -33,7 +52,11 @@ app.use((req, res, next) => {
 app.use('/api/auth', authRouter);
 // 方言语音识别：客户端上传 PCM，服务端调用讯飞转为普通话文字
 registerAsrRoutes(app);
+// 飞防预约订单：所有农户/飞手共享同一份订单
+registerBookingRoutes(app);
 
+// 帖子统一字段：列表、详情、发帖后回查都用这套，保证客户端拿到的结构一致。
+// likes 冗余存在 posts 表（列表页不必聚合），reply_count 用子查询实时统计。
 const POST_FIELDS = `
   p.id,
   p.section,
@@ -49,11 +72,13 @@ const POST_FIELDS = `
   (SELECT COUNT(*) FROM replies r WHERE r.post_id = p.id) AS reply_count
 `;
 
+// 帖子基表：JOIN users 取作者昵称，改名后历史帖子会自动展示新昵称
 const POST_FROM = `
   FROM posts p
   JOIN users u ON u.id = p.user_id
 `;
 
+// 评论字段：parent_author 用于前端展示「回复 @某人」
 const REPLY_FIELDS = `
   r.id,
   r.post_id,
@@ -67,6 +92,7 @@ const REPLY_FIELDS = `
   pu.nickname AS parent_author
 `;
 
+// 评论基表：LEFT JOIN 父评论与父评论作者，顶层评论的 parent_* 为 NULL
 const REPLY_FROM = `
   FROM replies r
   JOIN users u ON u.id = r.user_id
@@ -74,6 +100,8 @@ const REPLY_FROM = `
   LEFT JOIN users pu ON pu.id = pr.user_id
 `;
 
+// 包装 async 路由：Express 4 不会自动捕获 Promise 内抛出的异常，
+// 这里统一 catch 后交给 next()，最终落到文件末尾的错误处理中间件
 const asyncHandler = (handler) => (req, res, next) =>
   Promise.resolve(handler(req, res, next)).catch(next);
 
@@ -91,6 +119,7 @@ function requireUser(req) {
   return userId;
 }
 
+// 解析分页参数：非法或负数回退到默认值（注意 0 是合法值，表示从第一条开始）
 function parsePositiveInt(value, fallback) {
   const n = Number.parseInt(value, 10);
   return Number.isInteger(n) && n >= 0 ? n : fallback;
@@ -124,6 +153,7 @@ function normalizeImages(value) {
   return result;
 }
 
+// 统一把数据库行转成客户端结构：JSON 字段还原为数组，0/1 还原为布尔
 function withParsedImages(row) {
   return {
     ...row,
@@ -217,6 +247,9 @@ const MAX_AUDIO_BYTES = 10 * 1024 * 1024;
 
 // POST /api/uploads
 // body: { ext, data(base64) }，账号以令牌为准
+// 为什么用 base64：客户端（Flutter Web/移动端）不必处理 multipart 表单。
+// 安全约束：扩展名白名单（图片 + wav）、体积上限、落盘文件名由服务端 UUID 生成，
+// 不采信客户端文件名，避免路径穿越与互相覆盖；返回值只暴露 /uploads/xxx 相对路径。
 app.post(
   '/api/uploads',
   asyncHandler(async (req, res) => {
@@ -272,6 +305,7 @@ app.get(
   asyncHandler(async (req, res) => {
     const section =
       typeof req.query.section === 'string' ? req.query.section.trim() : '';
+      
     const limit = Math.min(parsePositiveInt(req.query.limit, 20) || 20, 100);
     const offset = parsePositiveInt(req.query.offset, 0);
     const authedUserId = currentUserId(req);
@@ -344,6 +378,7 @@ app.post(
         .json({ error: 'tags 最多 3 个且每个不超过 10 个字' });
     }
 
+    // 屏蔽词扫描放在入库前：命中直接拒稿，避免违规内容先落库再清理
     const bannedPostWord = findBannedWord(title, content, ...tags);
     if (bannedPostWord) {
       return res
@@ -393,6 +428,7 @@ app.post(
 );
 
 // GET /api/posts/:id/replies
+// 公开接口（不要求登录）：按时间正序返回全部评论，前端据此按楼层平铺并还原 @ 关系
 app.get(
   '/api/posts/:id/replies',
   asyncHandler(async (req, res) => {
@@ -447,6 +483,7 @@ app.post(
       return res.status(400).json({ error: '回复的评论 id 不合法' });
     }
 
+    // 评论同样先过屏蔽词；纯语音评论没有转写文字时这里为空串，不会误判
     const bannedReplyWord = findBannedWord(content);
     if (bannedReplyWord) {
       return res
@@ -573,6 +610,7 @@ app.post(
       );
     }
 
+    // 点赞数按明细 COUNT 重算后回写，而不是 likes+1/-1，避免重复点击或并发时计数漂移
     const [countRows] = await pool.execute(
       'SELECT COUNT(*) AS total FROM post_likes WHERE post_id = ?',
       [postId],
@@ -671,7 +709,8 @@ app.post(
   }),
 );
 
-// 判断用户是否为论坛管理员（管理员可删除任意帖子与评论）
+// 判断用户是否为论坛管理员（管理员可删除任意帖子与评论、设置精选）。
+// 管理员名单写死在 admin.js，同步返回布尔值。
 function isForumAdmin(userId) {
   return isAdminUserId(userId);
 }
@@ -845,6 +884,7 @@ app.post(
   }),
 );
 
+// 兜底路由：以上都没匹配到的路径统一返回 404 JSON，避免返回 HTML 让客户端解析失败
 app.use((req, res) => {
   res.status(404).json({ error: '接口不存在' });
 });

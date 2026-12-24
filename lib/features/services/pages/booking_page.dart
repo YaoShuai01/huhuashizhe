@@ -6,6 +6,8 @@ import '../../../core/accessibility/elder_care_reader.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../services/gps_location_service.dart';
 import '../../../services/voice_service.dart';
+import '../../auth/data/auth_session.dart';
+import '../data/booking_api.dart';
 import '../data/booking_orders.dart';
 import '../data/booking_role.dart';
 import '../widgets/booking_role_switch.dart';
@@ -17,11 +19,15 @@ class BookingPage extends StatefulWidget {
     this.initialCrop,
     this.initialArea,
     this.initialLocation,
+    this.editing,
   });
 
   final String? initialCrop;
   final String? initialArea;
   final String? initialLocation;
+
+  /// 传入订单时进入「修改预约」模式
+  final BookingOrder? editing;
 
   @override
   State<BookingPage> createState() => _BookingPageState();
@@ -79,6 +85,11 @@ class _BookingPageState extends State<BookingPage> {
   @override
   void initState() {
     super.initState();
+    final editing = widget.editing;
+    if (editing != null) {
+      _applyEditing(editing);
+      return;
+    }
     final crop = widget.initialCrop?.trim();
     if (crop != null && crop.isNotEmpty) {
       if (_crops.contains(crop)) {
@@ -96,6 +107,45 @@ class _BookingPageState extends State<BookingPage> {
         if (mounted) _locateAddress();
       });
     }
+  }
+
+  /// 修改预约：把已有订单回填到表单
+  void _applyEditing(BookingOrder order) {
+    if (_crops.contains(order.crop)) {
+      _crop = order.crop;
+    } else {
+      _crop = _otherCrop;
+      _cropCtrl.text = order.crop;
+    }
+    _areaCtrl.text = _trimZero(order.area);
+    _priceCtrl.text = _trimZero(order.unitPrice);
+    _addressCtrl.text = order.address;
+    _nameCtrl.text = order.contactName;
+    _phoneCtrl.text = order.phone;
+    _noteCtrl.text = order.note;
+    _pilot = _pilots.firstWhere(
+      (pilot) => pilot.name == order.pilotName,
+      orElse: () => _pilot ?? _pilots.first,
+    );
+    final match = RegExp(r'(\d{4})年(\d{1,2})月(\d{1,2})日\s*(上午|下午)?')
+        .firstMatch(order.time);
+    if (match != null) {
+      _date = DateTime(
+        int.parse(match.group(1)!),
+        int.parse(match.group(2)!),
+        int.parse(match.group(3)!),
+      );
+      final period = match.group(4);
+      if (period == '上午' || period == '下午') _period = period!;
+    }
+  }
+
+  /// 去掉多余的小数零，如 8.00 → 8、4.50 → 4.5
+  static String _trimZero(double value) {
+    final text = value.toStringAsFixed(2);
+    if (text.endsWith('.00')) return text.substring(0, text.length - 3);
+    if (text.endsWith('0')) return text.substring(0, text.length - 1);
+    return text;
   }
 
   /// 定位获取作业地点：GPS 定位后逆地理编码成文字地址。
@@ -184,7 +234,7 @@ class _BookingPageState extends State<BookingPage> {
     }
   }
 
-  void _submit() {
+  Future<void> _submit() async {
     final pilot = _pilot;
     if (pilot == null) {
       ScaffoldMessenger.of(context)
@@ -194,22 +244,49 @@ class _BookingPageState extends State<BookingPage> {
     }
     if (!_formKey.currentState!.validate()) return;
 
-    // 写入共享订单存储，飞手工作台可实时看到这条农户订单
-    BookingOrderStore.instance.add(
-      BookingOrder(
-        id: DateTime.now().microsecondsSinceEpoch.toString(),
-        crop: _crop == _otherCrop ? _cropCtrl.text.trim() : _crop,
-        area: double.parse(_areaCtrl.text.trim()),
-        unitPrice: double.parse(_priceCtrl.text.trim()),
-        address: _addressCtrl.text.trim(),
-        time: _dateText,
-        pilotName: pilot.name,
-        contactName: _nameCtrl.text.trim(),
-        phone: _phoneCtrl.text.trim(),
-        note: _noteCtrl.text.trim(),
-        createdAt: DateTime.now(),
-      ),
+    final editing = widget.editing;
+    final me = AuthSession.instance.user.value;
+    final order = BookingOrder(
+      id: editing?.id ?? DateTime.now().microsecondsSinceEpoch.toString(),
+      crop: _crop == _otherCrop ? _cropCtrl.text.trim() : _crop,
+      area: double.parse(_areaCtrl.text.trim()),
+      unitPrice: double.parse(_priceCtrl.text.trim()),
+      address: _addressCtrl.text.trim(),
+      time: _dateText,
+      pilotName: pilot.name,
+      contactName: _nameCtrl.text.trim(),
+      phone: _phoneCtrl.text.trim(),
+      note: _noteCtrl.text.trim(),
+      createdAt: editing?.createdAt ?? DateTime.now(),
+      accepted: editing?.accepted ?? false,
+      acceptedAt: editing?.acceptedAt,
+      userId: editing?.userId ?? me?.id ?? 0,
+      ownerName: editing?.ownerName ?? me?.nickname ?? '',
     );
+
+    // 写入共享订单存储：登录后保存到服务器，所有飞手都能看到这条订单
+    try {
+      if (editing != null) {
+        await BookingOrderStore.instance.update(order);
+      } else {
+        await BookingOrderStore.instance.add(order);
+      }
+    } on BookingException catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(content: Text(error.message)));
+      return;
+    }
+    if (!mounted) return;
+
+    if (editing != null) {
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(const SnackBar(content: Text('预约已修改')));
+      Navigator.of(context).pop(true);
+      return;
+    }
 
     // 提交成功后语音播报，方便不使用屏幕的老人确认下单结果
     VoiceService.instance.speak(
@@ -242,7 +319,7 @@ class _BookingPageState extends State<BookingPage> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('预约飞防'),
+        title: Text(widget.editing == null ? '预约飞防' : '修改预约'),
         actions: [
           TextButton.icon(
             onPressed: () => showBookingRoleSwitch(
@@ -609,8 +686,8 @@ class _BookingPageState extends State<BookingPage> {
               height: 48,
               child: ElevatedButton(
                 onPressed: _submit,
-                child: const Text(
-                  '提交预约',
+                child: Text(
+                  widget.editing == null ? '提交预约' : '保存修改',
                   style: TextStyle(
                     fontSize: 18,
                     fontWeight: FontWeight.w600,
