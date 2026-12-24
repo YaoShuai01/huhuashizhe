@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
 
+import '../data/local_database.dart';
+
 /// 视觉板UDP图传客户端
 ///
 /// 协议对应 esp32_vision/main/vision_udp.h：
@@ -21,11 +23,32 @@ class VisionStreamService {
 
   final int visionPort;
 
-  /// 飞控子网候选地址（手机通常占.2，视觉板在其后）
-  static const List<String> _sweepTargets = [
-    '192.168.4.3', '192.168.4.2', '192.168.4.4', '192.168.4.5',
-    '192.168.4.6', '192.168.4.7', '192.168.4.8', '192.168.4.9',
+  /// 近端候选（手机通常占 .2，视觉板在 .3~.9，按经验顺序）
+  static const List<String> _sweepNear = [
+    '192.168.4.3',
+    '192.168.4.2',
+    '192.168.4.4',
+    '192.168.4.5',
+    '192.168.4.6',
+    '192.168.4.7',
+    '192.168.4.8',
+    '192.168.4.9',
   ];
+
+  /// 远端候选：飞控 DHCP 池不保证只发到 .9，近端两轮无应答后扩到这里。
+  static final List<String> _sweepFar = List.unmodifiable([
+    for (int i = 10; i <= 30; i++) '192.168.4.$i',
+  ]);
+
+  static List<String> get _allTargets => [..._sweepNear, ..._sweepFar];
+
+  static const String _ipCacheKey = 'vision_board_ip';
+
+  /// 断流多久后重新搜索（秒）：原 9 秒对遥控场景太慢，4 秒足够覆盖抖动
+  static const int _rescanAfterSec = 4;
+
+  /// 仅探测模式（H.264 链路在用）时探活间隔（毫秒）
+  static const int _probeIntervalMs = 1000;
 
   /// 推流画质档位：分辨率固定 1280x960，码率恒锁 1.8Mbps VBR，只改 fps。
   ///
@@ -60,7 +83,8 @@ class VisionStreamService {
     if (index < 0 || index >= profiles.length) return;
     _profileIdx = index;
     _onProfileChanged?.call(profiles[index].$2);
-    statusNotifier.value = '切换画质：${profiles[index].$1}（${profiles[index].$2}fps）';
+    statusNotifier.value =
+        '切换画质：${profiles[index].$1}（${profiles[index].$2}fps）';
   }
 
   /// 由遥控服务注册：拿到 fps 后塞进 UDP 遥控包
@@ -95,19 +119,28 @@ class VisionStreamService {
   Timer? _keepAlive;
 
   // 发现状态
-  int _sweepIdx = 0;
+  int _sweepRound = 0; // 扫描轮数（近端 2 轮后扩远端）
+  int _probeSkip = 0; // 连续空扫后的降频计数
   bool _discovering = true;
   bool _everGotFrame = false; // 本次连接后是否收到过画面
-  String? _boardIp;           // 已锁定的视觉板地址
-  String? _lastSentTarget;    // 最近一次单播探测的目标（用于应答配对）
+  String? _boardIp; // 已锁定的视觉板地址
+  String? _cachedIp; // 上次成功的地址（优先探测）
+  bool _autoStream = true; // false = 仅探测/保活，不下发 VSTART（H.264 模式让带宽）
   DateTime _lastFrameAt = DateTime.now();
   DateTime _lastVstartAt = DateTime.now(); // 最近一次发VSTART（防频发）
+  DateTime _lastBoardSeenAt = DateTime.now(); // 最近一次收到板子应答/帧
+  DateTime _lastProbeAt = DateTime.now();
+
+  /// 是否已锁定视觉板（用于自动回退 JPEG）
+  bool get boardLocked => _boardIp != null;
+  String? get boardIp => _boardIp;
 
   // 分帧重组缓冲：key = frame_seq
   final Map<int, _PendingFrame> _pending = {};
 
   final ValueNotifier<String> statusNotifier = ValueNotifier('未启动');
   final ValueNotifier<int> fpsNotifier = ValueNotifier(0);
+
   /// 实时接收码率（KB/s），用于判断链路是否被码头堵塞
   final ValueNotifier<int> kbpsNotifier = ValueNotifier(0);
   final ValueNotifier<Uint8List?> frameNotifier = ValueNotifier(null);
@@ -121,7 +154,10 @@ class VisionStreamService {
   bool get streaming => streamingNotifier.value;
 
   /// 初始化socket并开始图传
-  Future<void> start() async {
+  ///
+  /// [autoStream]=false 时只做发现与探活（不 VSTART），供 H.264 链路存在时
+  /// 静默确认视觉板在线；需要 JPEG 画面时再调 [beginStreaming]。
+  Future<void> start({bool autoStream = true}) async {
     _socket?.close();
     _sub?.cancel();
     _socket = await RawDatagramSocket.bind(InternetAddress.anyIPv4, 0);
@@ -136,49 +172,150 @@ class VisionStreamService {
         }
       }
     });
+    _autoStream = autoStream;
     _discovering = true;
     _everGotFrame = false;
-    _sweepIdx = 0;
-    _lastFrameAt = DateTime.now();
+    _sweepRound = 0;
+    _probeSkip = 0;
+    _boardIp = null;
+    _cachedIp = LocalDatabase().get(_ipCacheKey);
+    final now = DateTime.now();
+    _lastFrameAt = now;
+    _lastBoardSeenAt = now;
+    _lastProbeAt = now;
     streamingNotifier.value = true;
     statusNotifier.value = '正在搜索视觉板...';
     _keepAlive?.cancel();
-    // 发现阶段500ms一跳用VINFO探测（不触碰摄像头、无副作用）；
-    // 锁定地址后发一次VSTART即开始推流，稳态不再发周期命令——
-    // VSTART每到达一次板子都会重配传感器PLL（几百ms不出帧），高频补发会导致永远无画面
-    _keepAlive = Timer.periodic(const Duration(milliseconds: 500), (_) {
+    // 300ms 一拍并发探测：VINFO 无副作用（不触碰摄像头）。
+    // 原实现 500ms 只探一个地址，最坏 4 秒才锁定；并发一轮 <1 秒。
+    // 锁定地址后只发一次 VSTART（会重配传感器 PLL，严禁频发）。
+    _keepAlive = Timer.periodic(const Duration(milliseconds: 300), (_) {
       if (!streamingNotifier.value) return;
       // 清理长时间未拼齐的残留分段（UDP丢段）
       final cutoff = DateTime.now().subtract(const Duration(seconds: 2));
       _pending.removeWhere((_, f) => f.createdAt.isBefore(cutoff));
+      final nowT = DateTime.now();
       if (_discovering) {
-        final target = _sweepTargets[_sweepIdx % _sweepTargets.length];
-        _sweepIdx++;
-        _lastSentTarget = target;
-        final lastOctet = target.split('.').last;
-        statusNotifier.value = '正在搜索视觉板(.$lastOctet)...';
-        _sendTo(target, 'VINFO');
-      } else if (_everGotFrame) {
-        // 之前出过画面：断流9秒重新搜索（板子可能掉线重连换了IP）
-        if (DateTime.now().difference(_lastFrameAt).inSeconds > 9) {
+        if (_probeSkip > 0) {
+          _probeSkip--;
+          return;
+        }
+        _probeRound();
+        return;
+      }
+      if (!_autoStream) {
+        // 仅探测/保活：已锁定板子每秒 VINFO 确认在线；掉线则回扫描
+        if (nowT.difference(_lastProbeAt).inMilliseconds >= _probeIntervalMs) {
+          _lastProbeAt = nowT;
+          final ip = _boardIp;
+          if (ip != null) _sendTo(ip, 'VINFO');
+        }
+        if (nowT.difference(_lastBoardSeenAt).inSeconds > _rescanAfterSec) {
           _discovering = true;
-          _sweepIdx = 0;
+          _sweepRound = 0;
+          _probeSkip = 0;
+          statusNotifier.value = '视觉板掉线，重新搜索...';
+        }
+        return;
+      }
+      if (_everGotFrame) {
+        // 之前出过画面：断流重新搜索（板子可能掉线重连换了IP）
+        if (nowT.difference(_lastFrameAt).inSeconds > _rescanAfterSec) {
+          _discovering = true;
+          _sweepRound = 0;
+          _probeSkip = 0;
           statusNotifier.value = '画面中断，重新搜索视觉板...';
         }
       } else {
         // 从未出过画面：板子应答正常，但帧没到达（大包传输受阻或摄像头无输出）
         // 每15秒单次重试VSTART（VSTART有重配传感器副作用，严禁频发）
-        final now = DateTime.now();
-        if (now.difference(_lastVstartAt).inSeconds >= 15) {
-          _lastVstartAt = now;
-          _sendTo(_boardIp!, _startCmd);
+        final ip = _boardIp;
+        if (ip == null) return;
+        if (nowT.difference(_lastVstartAt).inSeconds >= 15) {
+          _lastVstartAt = nowT;
+          _sendTo(ip, _startCmd);
         }
-        if (now.difference(_lastFrameAt).inSeconds > 6) {
-          statusNotifier.value =
-              '板子已应答但画面未到达\n用手机浏览器打开 http://$_boardIp/stream 验证';
+        if (nowT.difference(_lastFrameAt).inSeconds > 6) {
+          statusNotifier.value = '板子已应答但画面未到达\n用手机浏览器打开 http://$ip/stream 验证';
         }
       }
     });
+  }
+
+  /// 并发一轮 VINFO 探测：缓存 IP 优先；先近端，两轮无应答再扩到远端 .10~.30
+  void _probeRound() {
+    final cached = _cachedIp;
+    if (cached != null) {
+      _sendTo(cached, 'VINFO');
+    }
+    final targets =
+        _sweepRound < 2 ? _sweepNear : [..._sweepNear, ..._sweepFar];
+    for (final t in targets) {
+      _sendTo(t, 'VINFO');
+    }
+    _sweepRound++;
+    final tail = cached != null ? '（优先 $cached）' : '';
+    statusNotifier.value =
+        '正在搜索视觉板... $tail第$_sweepRound轮 ${targets.length} 个地址';
+    // 连续空扫后降频：每 5 拍（约 1.5 秒）才探一轮，避免长期占用网络
+    if (_sweepRound >= 4) _probeSkip = 4;
+  }
+
+  /// 切到 JPEG 链路时调用：开始推流（未锁定时继续探测，锁定后自动 VSTART）
+  void beginStreaming() {
+    if (!streamingNotifier.value) {
+      start(autoStream: true);
+      return;
+    }
+    _autoStream = true;
+    final ip = _boardIp;
+    if (ip == null) {
+      _discovering = true;
+      _sweepRound = 0;
+      _probeSkip = 0;
+      return;
+    }
+    _everGotFrame = false;
+    _lastFrameAt = DateTime.now();
+    _launchStream(ip);
+  }
+
+  /// 切回 H.264 链路时调用：停止 S3 推流让出 WiFi 带宽，但保留 1 秒探活
+  void stopStreaming() {
+    _autoStream = false;
+    final ip = _boardIp;
+    if (ip != null) _sendTo(ip, 'VSTOP');
+    _pending.clear();
+    streamingNotifier.value = true;
+    statusNotifier.value = ip != null ? '视觉板在线 $ip（待命，未推流）' : '正在搜索视觉板...';
+    _lastProbeAt = DateTime.now();
+  }
+
+  void _launchStream(String ip) {
+    _lastVstartAt = DateTime.now();
+    statusNotifier.value = '已连接视觉板 $ip';
+    _sendTo(ip, _startCmd);
+    _sendFlipState();
+  }
+
+  /// 收到板子应答/帧时锁定来源 IP，并写盘缓存供下次启动优先探测
+  void _lockBoard(String ip, {required bool startStream}) {
+    final hadIp = _boardIp;
+    _boardIp = ip;
+    _discovering = false;
+    _sweepRound = 0;
+    _probeSkip = 0;
+    _cachedIp = ip;
+    _lastBoardSeenAt = DateTime.now();
+    if (hadIp != ip) {
+      LocalDatabase().set(_ipCacheKey, ip);
+      debugPrint('[VisionStream] 视觉板 $ip');
+    }
+    if (startStream && _autoStream) {
+      _launchStream(ip);
+    } else {
+      statusNotifier.value = '视觉板在线 $ip';
+    }
   }
 
   /// 停止图传
@@ -202,7 +339,7 @@ class VisionStreamService {
       return;
     }
     var sent = false;
-    for (final t in _sweepTargets) {
+    for (final t in _allTargets) {
       if (_sendTo(t, cmd)) sent = true;
     }
     if (!sent) {
@@ -250,8 +387,8 @@ class VisionStreamService {
   // ==================== 数据解析 ====================
 
   /// 与固件 send_segments 保持一致的参数
-  static const int _fecGroup = 8;    // 每8个数据段配1个XOR校验段
-  static const int _segMax = 1400;   // 单段数据上限
+  static const int _fecGroup = 8; // 每8个数据段配1个XOR校验段
+  static const int _segMax = 1400; // 单段数据上限
 
   /// 尝试组装完整JPEG：允许用FEC校验段恢复单个丢失分段。
   /// 720p一帧约65段，1%丢包时不做恢复整帧成功率仅约52%，恢复后可到95%以上。
@@ -287,9 +424,8 @@ class VisionStreamService {
         }
       }
       // 只有最后一个数据段可能是短段
-      final len = (missing == f.segCnt - 1)
-          ? f.totalLen - missing * _segMax
-          : _segMax;
+      final len =
+          (missing == f.segCnt - 1) ? f.totalLen - missing * _segMax : _segMax;
       final cut = (len > 0 && len < rec.length) ? len : rec.length;
       f.segments[missing] = Uint8List.sublistView(rec, 0, cut);
     }
@@ -312,27 +448,23 @@ class VisionStreamService {
 
   void _onData(Datagram dg) {
     final data = dg.data;
+    final srcIp = dg.address.address;
     _byteCount += data.length;
     if (data.length < 22 || data[0] != 0x48 || data[1] != 0x56) {
       // 非帧数据：板子的文本应答（VOK/VERR开头）
       final text = utf8.decode(data, allowMalformed: true).trim();
       if (text.startsWith('VOK') || text.startsWith('VERR')) {
-        // VINFO应答带有板子IP，直接精确锁定（比来源配对更可靠）
-        final ipMatch =
-            RegExp(r'ip=(\d+\.\d+\.\d+\.\d+)').firstMatch(text);
-        if (_discovering) {
-          final lockedIp = ipMatch?.group(1) ?? _lastSentTarget;
-          if (lockedIp != null) {
-            _boardIp = lockedIp;
-            _discovering = false;
-            _lastVstartAt = DateTime.now();
-            statusNotifier.value = '已连接视觉板 $_boardIp';
-            // 锁定后只发一次VSTART启动推流（带当前画质档位参数）
-            _sendTo(_boardIp!, _startCmd);
-            // 切分辨率可能重置传感器翻转寄存器，补发一次
-            _sendFlipState();
-            return;
-          }
+        // 锁 IP 只信 UDP 数据报来源地址：比解析应答里的 ip= 可靠，
+        // 可靠，探测并发时也不会把应答错配给刚发的下一个地址。
+        _lastBoardSeenAt = DateTime.now();
+        if (srcIp.isNotEmpty && (_discovering || _boardIp != srcIp)) {
+          _lockBoard(srcIp, startStream: true);
+          return;
+        }
+        if (!_autoStream) {
+          final ip = _boardIp;
+          if (ip != null) statusNotifier.value = '视觉板在线 $ip';
+          return;
         }
         statusNotifier.value = '视觉板: ${_clip(text)}';
       }
@@ -353,10 +485,12 @@ class VisionStreamService {
 
     final key = (type << 32) | frameSeq;
     final pending = _pending.putIfAbsent(
-        key, () => _PendingFrame(segCnt, totalLen, DateTime.now()));
+      key,
+      () => _PendingFrame(segCnt, totalLen, DateTime.now()),
+    );
     final payload = Uint8List.sublistView(data, 22, 22 + segLen);
     if (isFec) {
-      pending.fec[segIdx] = payload;   // 校验段：组号 → XOR数据
+      pending.fec[segIdx] = payload; // 校验段：组号 → XOR数据
     } else {
       pending.segments[segIdx] = payload;
     }
@@ -367,17 +501,20 @@ class VisionStreamService {
       if (_pending.length > 6) {
         final cutoff = DateTime.now().subtract(const Duration(seconds: 1));
         _pending.removeWhere(
-            (_, f) => f.createdAt.isBefore(cutoff) && f.segments.length < f.segCnt);
+          (_, f) =>
+              f.createdAt.isBefore(cutoff) && f.segments.length < f.segCnt,
+        );
       }
       return;
     }
     _pending.remove(key);
 
     if (type == 1) {
-      // 收到画面即视为已连通（应答可能丢包）
-      if (_discovering && _lastSentTarget != null) {
-        _boardIp = _lastSentTarget;
-        _discovering = false;
+      // 收到画面即视为已连通（应答可能丢包）：按帧来源锁定 IP。
+      // 板子可能已在推流（收到帧），此处不再补发 VSTART，避免重配传感器黑屏。
+      _lastBoardSeenAt = DateTime.now();
+      if (srcIp.isNotEmpty && (_discovering || _boardIp != srcIp)) {
+        _lockBoard(srcIp, startStream: false);
       }
       _everGotFrame = true;
       _lastFrameAt = DateTime.now();
@@ -405,7 +542,7 @@ class _PendingFrame {
   final int totalLen;
   final DateTime createdAt;
   final Map<int, Uint8List> segments = {};
-  final Map<int, Uint8List> fec = {};   // 组号 → XOR校验数据
+  final Map<int, Uint8List> fec = {}; // 组号 → XOR校验数据
 
   _PendingFrame(this.segCnt, this.totalLen, this.createdAt);
 }
