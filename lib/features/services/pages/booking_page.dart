@@ -61,9 +61,6 @@ class _BookingPageState extends State<BookingPage> {
   String _period = _periods.first;
   _PilotOption _pilot = _dispatch;
   String _wantedPilotName = '';
-  String _sortField = '接单数';
-  bool _doneAscending = false;
-  bool _priceAscending = true;
   DateTime _date = DateTime.now().add(const Duration(days: 1));
 
   /// 是否正在定位
@@ -72,20 +69,11 @@ class _BookingPageState extends State<BookingPage> {
   /// 定位是否失败，失败时提示手动填写
   bool _locateFailed = false;
 
-  /// 平台派单固定在最前，其余按当前排序字段排列
-  List<_PilotOption> get _sortedPilots {
-    final pilots = _roster.pilots.map(_PilotOption.fromSummary).toList();
-    if (_sortField == '单价') {
-      pilots.sort((a, b) => _priceAscending
-          ? a.price.compareTo(b.price)
-          : b.price.compareTo(a.price));
-    } else {
-      pilots.sort((a, b) => _doneAscending
-          ? a.doneCount.compareTo(b.doneCount)
-          : b.doneCount.compareTo(a.doneCount));
-    }
-    return [_dispatch, ...pilots];
-  }
+  /// 平台派单固定在最前，其余按服务器返回的顺序（接单多的在前）
+  List<_PilotOption> get _pilotOptions => [
+    _dispatch,
+    ..._roster.pilots.map(_PilotOption.fromSummary),
+  ];
 
   @override
   void initState() {
@@ -812,36 +800,14 @@ class _BookingPageState extends State<BookingPage> {
   }
 
   Widget _pilotList() {
-    final pilots = _sortedPilots;
-    final registered = pilots.length - 1;
+    final pilots = _pilotOptions;
     return Card(
       margin: EdgeInsets.zero,
       clipBehavior: Clip.antiAlias,
       child: Column(
         children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(14, 4, 6, 4),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    registered > 0
-                        ? '共 $registered 位飞手'
-                        : '暂无飞手，将由平台派单',
-                    style: TextStyle(
-                      fontSize: 14,
-                      color: context.palette.textHint,
-                    ),
-                  ),
-                ),
-                _sortGroup(label: '接单数', ascending: _doneAscending),
-                const SizedBox(width: 8),
-                _sortGroup(label: '单价', ascending: _priceAscending),
-              ],
-            ),
-          ),
           for (var i = 0; i < pilots.length; i++) ...[
-            const Divider(height: 1, indent: 58, endIndent: 14),
+            if (i > 0) const Divider(height: 1, indent: 58, endIndent: 14),
             _pilotRow(pilots[i]),
           ],
         ],
@@ -858,80 +824,6 @@ class _BookingPageState extends State<BookingPage> {
         _priceCtrl.text = _trimZero(pilot.price);
       }
     });
-  }
-
-  /// 切换排序：按指定字段的升序 / 降序排列
-  void _applySort(String label, bool ascending) {
-    setState(() {
-      _sortField = label;
-      if (label == '接单数') {
-        _doneAscending = ascending;
-      } else {
-        _priceAscending = ascending;
-      }
-    });
-  }
-
-  /// 排序组：字段名 + 升序、降序两个图标
-  Widget _sortGroup({required String label, required bool ascending}) {
-    final active = _sortField == label;
-    final color = active ? AppColors.primary : context.palette.textHint;
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Text(
-          label,
-          style: TextStyle(
-            fontSize: 14,
-            fontWeight: active ? FontWeight.w600 : FontWeight.w400,
-            color: color,
-          ),
-        ),
-        const SizedBox(width: 2),
-        _sortArrow(
-          key: ValueKey('sort-$label-asc'),
-          up: true,
-          selected: active && ascending,
-          onTap: () => _applySort(label, true),
-        ),
-        _sortArrow(
-          key: ValueKey('sort-$label-desc'),
-          up: false,
-          selected: active && !ascending,
-          onTap: () => _applySort(label, false),
-        ),
-      ],
-    );
-  }
-
-  Widget _sortArrow({
-    required Key key,
-    required bool up,
-    required bool selected,
-    required VoidCallback onTap,
-  }) {
-    return Tooltip(
-      message: up ? '升序' : '降序',
-      child: InkWell(
-        key: key,
-        borderRadius: BorderRadius.circular(10),
-        onTap: onTap,
-        child: Container(
-          padding: const EdgeInsets.all(4),
-          decoration: BoxDecoration(
-            color: selected
-                ? AppColors.primaryLight.withValues(alpha: 0.16)
-                : Colors.transparent,
-            borderRadius: BorderRadius.circular(10),
-          ),
-          child: Icon(
-            up ? Icons.arrow_upward : Icons.arrow_downward,
-            size: 14,
-            color: selected ? AppColors.primary : context.palette.textHint,
-          ),
-        ),
-      ),
-    );
   }
 
   Widget _pilotRow(_PilotOption pilot) {

@@ -29,6 +29,30 @@ class AuthSession {
   /// 当前访问令牌；未登录或旧版登录（无令牌）时为空
   String get token => user.value?.token ?? '';
 
+  /// 令牌是否已过期。
+  ///
+  /// 令牌格式为 `<base64url(payload)>.<签名>`，payload 里的 exp 是过期时间戳（秒）。
+  /// 解析不出来时按「未过期」处理，交给服务端做最终判定。
+  static bool isTokenExpired(String token) {
+    final parts = token.split('.');
+    if (parts.length != 2) return false;
+    try {
+      final payload = jsonDecode(
+        utf8.decode(base64Url.decode(base64Url.normalize(parts.first))),
+      );
+      if (payload is! Map) return false;
+      final exp = payload['exp'];
+      if (exp is! int || exp <= 0) return false;
+      final expiresAt = DateTime.fromMillisecondsSinceEpoch(
+        exp * 1000,
+        isUtc: true,
+      );
+      return expiresAt.isBefore(DateTime.now().toUtc());
+    } catch (_) {
+      return false;
+    }
+  }
+
   /// 从本地恢复上次登录的账号（App 启动时调用一次）
   void restore() {
     if (user.value != null) return;
@@ -38,7 +62,8 @@ class AuthSession {
     final token = _db.get(_tokenKey) ?? '';
     // v3.10.15 起服务端写操作必须带令牌；旧版本登录留下的记录没有令牌，
     // 直接沿用会让用户「已登录却处处 401」，这里清掉并要求重新登录。
-    if (token.isEmpty) {
+    // 令牌过期同理：App 不主动清掉的话，界面显示已登录但所有请求都会被拒绝。
+    if (token.isEmpty || isTokenExpired(token)) {
       if (id != null || loginId != null || nickname != null) {
         signOut();
       }

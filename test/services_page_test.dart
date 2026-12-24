@@ -240,40 +240,19 @@ void main() {
     expect(find.text('￥2.40'), findsOneWidget);
   });
 
-  testWidgets('飞手列表来自服务器名册，支持接单数与单价排序', (tester) async {
+  testWidgets('飞手列表来自服务器名册，选中后带出该飞手报价', (tester) async {
     await tester.pumpWidget(const MaterialApp(home: BookingPage()));
     await tester.pumpAndSettle();
 
-    // 平台派单 + 三位已登记飞手
-    expect(find.text('共 3 位飞手'), findsOneWidget);
+    // 平台派单 + 三位已登记飞手，不显示排行榜式的提示与排序按钮
     expect(find.text('平台派单'), findsOneWidget);
+    expect(find.text('李师傅'), findsOneWidget);
     expect(find.textContaining('监利市新沟镇'), findsOneWidget);
+    expect(find.textContaining('暂无飞手'), findsNothing);
+    expect(find.text('接单数'), findsNothing);
+    expect(find.text('单价'), findsNothing);
 
-    // 默认按接单数降序：接单最多的李师傅排在赵师傅前面
-    expect(
-      tester.getTopLeft(find.text('李师傅')).dy,
-      lessThan(tester.getTopLeft(find.text('赵师傅')).dy),
-    );
-
-    // 按接单数升序：接单最少的赵师傅移到李师傅前面
-    await tester.tap(find.byKey(const ValueKey('sort-接单数-asc')));
-    await tester.pumpAndSettle();
-    expect(
-      tester.getTopLeft(find.text('赵师傅')).dy,
-      lessThan(tester.getTopLeft(find.text('李师傅')).dy),
-    );
-
-    // 按单价升序：6 元/亩的赵师傅在最上
-    await tester.tap(find.byKey(const ValueKey('sort-单价-asc')));
-    await tester.pumpAndSettle();
-    expect(
-      tester.getTopLeft(find.text('赵师傅')).dy,
-      lessThan(tester.getTopLeft(find.text('李师傅')).dy),
-    );
-
-    // 按单价降序：8 元/亩的李师傅在最上
-    await tester.tap(find.byKey(const ValueKey('sort-单价-desc')));
-    await tester.pumpAndSettle();
+    // 名册顺序即服务器顺序：接单多的李师傅在前
     expect(
       tester.getTopLeft(find.text('李师傅')).dy,
       lessThan(tester.getTopLeft(find.text('赵师傅')).dy),

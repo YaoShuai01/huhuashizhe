@@ -169,6 +169,10 @@ class BookingApi {
 
   /// 优先展示服务端返回的提示，网络不通时给出通用文案
   String _message(DioException error, String fallback) {
+    // 令牌过期 / 失效时服务端返回 401，直接引导重新登录
+    if (error.response?.statusCode == 401) {
+      return '登录已过期，请退出后重新登录';
+    }
     final data = error.response?.data;
     if (data is Map && data['error'] is String) {
       return data['error'] as String;
