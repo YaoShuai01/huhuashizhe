@@ -368,7 +368,12 @@ class _GrowthRecordDetailPageState extends State<GrowthRecordDetailPage> {
     if (existing != null) {
       await Navigator.push(
         context,
-        MaterialPageRoute(builder: (_) => PrescriptionPage(data: existing)),
+        MaterialPageRoute(
+          builder: (_) => PrescriptionPage(
+            data: existing,
+            onRegenerate: () => _regeneratePrescription(record, existing.id),
+          ),
+        ),
       );
       if (mounted) setState(() {});
       return;
@@ -376,12 +381,7 @@ class _GrowthRecordDetailPageState extends State<GrowthRecordDetailPage> {
 
     final container = ProviderScope.containerOf(context, listen: false);
     final farm = container.read(cloudFarmProvider);
-    // 田块作物必须与记录作物一致；无匹配时不关联田块
-    final problemText = record.problems.map((p) => p.zhName).join();
-    final wantCropId = problemText.contains('白菜') ? 'pakchoi' : null;
-    final plots = wantCropId == null
-        ? <CloudPlot>[]
-        : farm.state.plots.where((p) => p.cropId == wantCropId).toList();
+    final plots = _matchingPlots(record, farm);
     CloudPlot? plot;
     if (plots.length == 1) {
       plot = plots.first;
@@ -401,9 +401,41 @@ class _GrowthRecordDetailPageState extends State<GrowthRecordDetailPage> {
     if (!mounted) return;
     await Navigator.push(
       context,
-      MaterialPageRoute(builder: (_) => PrescriptionPage(data: data)),
+      MaterialPageRoute(
+        builder: (_) => PrescriptionPage(
+          data: data,
+          onRegenerate: () => _regeneratePrescription(record, data.id),
+        ),
+      ),
     );
     if (mounted) setState(() {});
+  }
+
+  /// 只返回与记录作物一致的云种植田块；无法匹配时返回空列表
+  List<CloudPlot> _matchingPlots(
+      GrowthRecord record, CloudFarmController farm) {
+    final text = record.problems.map((p) => p.zhName).join();
+    final wantCropId = text.contains('白菜') ? 'pakchoi' : null;
+    if (wantCropId == null) return const [];
+    return farm.state.plots.where((p) => p.cropId == wantCropId).toList();
+  }
+
+  /// 重新生成：按当前田块、天气与病虫害覆盖旧处方
+  Future<PrescriptionData?> _regeneratePrescription(
+      GrowthRecord record, String oldId) async {
+    final container = ProviderScope.containerOf(context, listen: false);
+    final farm = container.read(cloudFarmProvider);
+    final plots = _matchingPlots(record, farm);
+    final weather = container.read(weatherProvider).valueOrNull;
+    final data = PrescriptionBuilder.build(
+      record: record,
+      farm: farm,
+      plot: plots.isNotEmpty ? plots.first : null,
+      fallbackWeather: weather,
+    );
+    PrescriptionStore.instance.removeMine(oldId);
+    PrescriptionStore.instance.saveMine(data);
+    return data;
   }
 
   Future<CloudPlot?> _pickPlot(List<CloudPlot> plots) {

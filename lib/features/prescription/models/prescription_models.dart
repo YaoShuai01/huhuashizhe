@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
 
@@ -159,7 +160,6 @@ class PrescriptionData {
   Map<String, dynamic> toQrJson() => {
         'v': 1,
         'id': id,
-        'task': taskNo,
         'ts': createdAt.millisecondsSinceEpoch,
         'from': sender,
         'ct': contact,
@@ -168,23 +168,13 @@ class PrescriptionData {
         'crop': cropName,
         'stage': growthStage,
         'area': area,
-        'an': areaNote,
-        'yr': plantYear,
         'tg': targets,
-        'med': meds.map((m) => m.toJson()).toList(),
+        // 二维码只写药剂名称，含量/剂型/登记证号/用量扫码端按本地规则库还原
+        'med': meds.map((m) => m.name).toList(),
         'sv': sprayVolume,
-        'tv': totalVolume,
-        'times': plannedTimes,
-        'int': intervalDays,
-        'single': singleVolume,
-        'mix': mixWindow,
         'fh': flightHeight,
         'fs': flightSpeed,
         'fw': sprayWidth,
-        'wp': waypoints,
-        'min': estimatedMinutes,
-        'route': routeMode,
-        'wc': windCorrection,
         'temp': temp,
         'hum': humidity,
         'wind': windSpeed,
@@ -194,11 +184,64 @@ class PrescriptionData {
         'zone': weatherZone,
       };
 
-  /// 二维码载荷：JSON 经 zlib 压缩 + base64，控制二维码体积
+  /// 二维码载荷：紧凑二进制编码 + base64（比 JSON 体积小 60% 以上）
   String toQrPayload() {
-    final raw = utf8.encode(jsonEncode(toQrJson()));
-    final compressed = zlib.encode(raw);
-    return 'RXZ1:${base64UrlEncode(compressed)}';
+    final w = _RxBinWriter();
+    w.u8(2);
+    w.str(id);
+    w.u32(createdAt.millisecondsSinceEpoch ~/ 1000);
+    w.str(sender);
+    w.str(contact);
+    w.str(plotName);
+    w.str(plotLocation);
+
+    // 作物与生育期用本地索引表示
+    var cropId = '';
+    for (final id in CloudSeed.cropIds) {
+      if (CloudSeed.crops[id]?.name == cropName) {
+        cropId = id;
+        break;
+      }
+    }
+    w.u8(cropId.isEmpty ? 255 : CloudSeed.cropIds.indexOf(cropId));
+    if (cropId.isEmpty) {
+      w.str(cropName);
+    } else {
+      w.u8(_stageIndexOf(cropId));
+    }
+    if (cropId.isEmpty || _stageIndexOf(cropId) == 255) {
+      w.str(growthStage);
+    }
+
+    w.u16((area * 10).round().clamp(0, 65535));
+    w.u8(targets.length.clamp(0, 255));
+    for (final t in targets) {
+      w.str(t);
+    }
+    w.u8(meds.length.clamp(0, 255));
+    for (final m in meds) {
+      w.u8(RxRecipeBook.indexOf(m.name));
+    }
+    w.u8((sprayVolume * 10).round().clamp(0, 255));
+    w.u8((flightHeight * 10).round().clamp(0, 255));
+    w.u8((flightSpeed * 10).round().clamp(0, 255));
+    w.u8((sprayWidth * 10).round().clamp(0, 255));
+    w.i16((temp * 10).round().clamp(-32768, 32767));
+    w.u8(humidity.clamp(0, 255));
+    w.u8((windSpeed * 10).round().clamp(0, 255));
+    w.str(windDir);
+    w.u8(rainProb.clamp(0, 255));
+    final zoneIdx =
+        CloudSeed.zones.indexWhere((z) => z.name == weatherZone);
+    w.u8(zoneIdx < 0 ? 255 : zoneIdx);
+    if (zoneIdx < 0) w.str(weatherZone);
+    return 'RXB2:${base64UrlEncode(w.take()).replaceAll('=', '')}';
+  }
+
+  int _stageIndexOf(String cropId) {
+    final stages = CloudSeed.crops[cropId]?.stages ?? const [];
+    final i = stages.indexWhere((s) => s.name == growthStage);
+    return i < 0 ? 255 : i;
   }
 
   Map<String, dynamic> toStorageJson() => {
@@ -209,15 +252,34 @@ class PrescriptionData {
   factory PrescriptionData.fromJson(Map<String, dynamic> json) {
     final rawMeds = (json['med'] as List?) ?? const [];
     final area = (json['area'] as num?)?.toDouble() ?? 0;
-    final interval = (json['int'] as num?)?.toInt() ?? 7;
+    final targets = List<String>.from(json['tg'] ?? const []);
+    final interval = targets.any((t) => t.contains('霜霉')) ? 14 : 7;
+    const times = 2;
+    final sprayVolume = (json['sv'] as num?)?.toDouble() ?? 1.8;
+    final totalVolume = sprayVolume * area;
+    final flightSpeed = (json['fs'] as num?)?.toDouble() ?? 5.0;
+    final sprayWidth = (json['fw'] as num?)?.toDouble() ?? 3.2;
+    final wind = (json['wind'] as num?)?.toDouble() ?? 0;
     final temp = (json['temp'] as num?)?.toDouble() ?? 0;
     final rainProb = (json['rain'] as num?)?.toInt() ?? 0;
     final zone = '${json['zone'] ?? ''}';
+    final id = '${json['id'] ?? ''}';
     final legacySafety = List<String>.from(json['safety'] ?? const []);
     final legacyNotes = List<String>.from(json['notes'] ?? const []);
+
+    final meds = <RxMedicine>[];
+    for (final raw in rawMeds) {
+      if (raw is String) {
+        final med = RxRecipeBook.byName(raw, area);
+        if (med != null) meds.add(med);
+      } else if (raw is Map) {
+        meds.add(RxMedicine.fromJson(Map<String, dynamic>.from(raw)));
+      }
+    }
+
     return PrescriptionData(
-      id: '${json['id'] ?? ''}',
-      taskNo: '${json['task'] ?? ''}',
+      id: id,
+      taskNo: '${json['task'] ?? _taskFromId(id)}',
       createdAt: DateTime.fromMillisecondsSinceEpoch(
           (json['ts'] as num?)?.toInt() ?? DateTime.now().millisecondsSinceEpoch),
       sender: '${json['from'] ?? '本机农户'}',
@@ -227,29 +289,29 @@ class PrescriptionData {
       cropName: '${json['crop'] ?? '白菜'}',
       growthStage: '${json['stage'] ?? '生长中期'}',
       area: area,
-      areaNote: '${json['an'] ?? '单地块作业'}',
+      areaNote: '${json['an'] ?? (area > 0 ? '单地块作业' : '未关联田块')}',
       plantYear: '${json['yr'] ?? ''}',
-      targets: List<String>.from(json['tg'] ?? const []),
-      meds: rawMeds
-          .whereType<Map>()
-          .map((e) => RxMedicine.fromJson(Map<String, dynamic>.from(e)))
-          .toList(),
-      sprayVolume: (json['sv'] as num?)?.toDouble() ?? 1.8,
-      totalVolume: (json['tv'] as num?)?.toDouble() ?? 0,
-      plannedTimes: (json['times'] as num?)?.toInt() ?? 2,
-      intervalDays: interval,
-      singleVolume: (json['single'] as num?)?.toDouble() ?? 0,
+      targets: targets,
+      meds: meds,
+      sprayVolume: sprayVolume,
+      totalVolume: totalVolume,
+      plannedTimes: (json['times'] as num?)?.toInt() ?? times,
+      intervalDays: (json['int'] as num?)?.toInt() ?? interval,
+      singleVolume: totalVolume / ((json['times'] as num?)?.toInt() ?? times),
       mixWindow: '${json['mix'] ?? '4 小时内'}',
       flightHeight: (json['fh'] as num?)?.toDouble() ?? 2.5,
-      flightSpeed: (json['fs'] as num?)?.toDouble() ?? 5.0,
-      sprayWidth: (json['fw'] as num?)?.toDouble() ?? 3.2,
-      waypoints: (json['wp'] as num?)?.toInt() ?? 0,
-      estimatedMinutes: (json['min'] as num?)?.toInt() ?? 0,
+      flightSpeed: flightSpeed,
+      sprayWidth: sprayWidth,
+      waypoints:
+          (json['wp'] as num?)?.toInt() ?? math.max(4, (area * 1.2).round()),
+      estimatedMinutes: (json['min'] as num?)?.toInt() ??
+          ((area * 667) / (flightSpeed * sprayWidth * 60)).round() + 2,
       routeMode: '${json['route'] ?? '全自动航线'}',
-      windCorrection: '${json['wc'] ?? '0'}',
+      windCorrection:
+          '${json['wc'] ?? (wind >= 2 ? '下风向 +0.3 m' : '0')}',
       temp: temp,
       humidity: (json['hum'] as num?)?.toInt() ?? 0,
-      windSpeed: (json['wind'] as num?)?.toDouble() ?? 0,
+      windSpeed: wind,
       windDir: '${json['wd'] ?? '—'}',
       rainProb: rainProb,
       flyVerdict: '${json['verdict'] ?? '需现场复核'}',
@@ -267,10 +329,18 @@ class PrescriptionData {
     );
   }
 
-  /// 解析二维码文本；支持压缩载荷（RXZ1:）与早期明文 JSON
+  static String _taskFromId(String id) {
+    final m = RegExp(r'YDS-RX-(\d{8})-(\d+)').firstMatch(id);
+    return m == null ? '' : 'M${m.group(1)}-${m.group(2)}';
+  }
+
+  /// 解析二维码文本；支持 RXB2 紧凑二进制、RXZ1 压缩 JSON 与明文 JSON
   static PrescriptionData? tryParse(String raw) {
     try {
       final text = raw.trim();
+      if (text.startsWith('RXB2:')) {
+        return _fromBinary(text.substring(5));
+      }
       final decoded = text.startsWith('RXZ1:')
           ? utf8.decode(zlib.decode(base64Url.decode(text.substring(5))))
           : text;
@@ -287,67 +357,264 @@ class PrescriptionData {
     }
   }
 
+  static PrescriptionData? _fromBinary(String body) {
+    final padded = body + '=' * ((4 - body.length % 4) % 4);
+    final r = _RxBinReader(base64Url.decode(padded));
+    if (r.u8() != 2) return null;
+    final id = r.str();
+    final ts = r.u32() * 1000;
+    final sender = r.str();
+    final contact = r.str();
+    final plot = r.str();
+    final loc = r.str();
+
+    final cropIdx = r.u8();
+    final cropId = cropIdx < CloudSeed.cropIds.length
+        ? CloudSeed.cropIds[cropIdx]
+        : '';
+    final crop = cropId.isEmpty ? null : CloudSeed.crops[cropId];
+    final cropName = crop?.name ?? r.str();
+    final stageIdx = crop == null ? 255 : r.u8();
+    final stages = crop?.stages ?? const [];
+    final stageName = stageIdx < stages.length ? stages[stageIdx].name : r.str();
+
+    final area = r.u16() / 10;
+    final targetCount = r.u8();
+    final targets = List.generate(targetCount, (_) => r.str());
+    final medCount = r.u8();
+    final meds = <RxMedicine>[];
+    for (var i = 0; i < medCount; i++) {
+      final med = RxRecipeBook.at(r.u8(), area);
+      if (med != null) meds.add(med);
+    }
+    final sv = r.u8() / 10;
+    final fh = r.u8() / 10;
+    final fs = r.u8() / 10;
+    final fw = r.u8() / 10;
+    final temp = r.i16() / 10;
+    final hum = r.u8();
+    final wind = r.u8() / 10;
+    final windDir = r.str();
+    final rain = r.u8();
+    final zoneIdx = r.u8();
+    final zone = zoneIdx < CloudSeed.zones.length
+        ? CloudSeed.zones[zoneIdx].name
+        : r.str();
+
+    final interval = targets.any((t) => t.contains('霜霉')) ? 14 : 7;
+    final total = sv * area;
+    return PrescriptionData(
+      id: id,
+      taskNo: _taskFromId(id),
+      createdAt: DateTime.fromMillisecondsSinceEpoch(ts),
+      sender: sender,
+      contact: contact,
+      plotName: plot,
+      plotLocation: loc,
+      cropName: cropName,
+      growthStage: stageName,
+      area: area,
+      areaNote: area > 0 ? '单地块作业' : '未关联田块',
+      plantYear: '',
+      targets: targets,
+      meds: meds,
+      sprayVolume: sv,
+      totalVolume: total,
+      plannedTimes: 2,
+      intervalDays: interval,
+      singleVolume: total / 2,
+      mixWindow: '4 小时内',
+      flightHeight: fh,
+      flightSpeed: fs,
+      sprayWidth: fw,
+      waypoints: math.max(4, (area * 1.2).round()),
+      estimatedMinutes: ((area * 667) / (fs * fw * 60)).round() + 2,
+      routeMode: '全自动航线',
+      windCorrection: wind >= 2 ? '下风向 +0.3 m' : '0',
+      temp: temp,
+      humidity: hum,
+      windSpeed: wind,
+      windDir: windDir,
+      rainProb: rain,
+      flyVerdict: PrescriptionBuilder.flyVerdictFor(wind, temp, rain),
+      weatherZone: zone,
+      climateDesc: PrescriptionBuilder.climateDescFor(zone),
+      safetyNotes: PrescriptionBuilder.safetyNotesFor(
+          safeInterval: interval, temp: temp, rainProb: rain),
+      additionalNotes: PrescriptionBuilder.additionalNotesFor(
+          safeInterval: interval, zoneName: zone),
+    );
+  }
+
   static String _two(int v) => v.toString().padLeft(2, '0');
+}
+
+/// 紧凑二进制写入器（小端）
+class _RxBinWriter {
+  final BytesBuilder _b = BytesBuilder();
+
+  void u8(int v) => _b.addByte(v & 0xFF);
+
+  void u16(int v) {
+    _b.addByte(v & 0xFF);
+    _b.addByte((v >> 8) & 0xFF);
+  }
+
+  void i16(int v) => u16(v & 0xFFFF);
+
+  void u32(int v) {
+    _b.addByte(v & 0xFF);
+    _b.addByte((v >> 8) & 0xFF);
+    _b.addByte((v >> 16) & 0xFF);
+    _b.addByte((v >> 24) & 0xFF);
+  }
+
+  void str(String s) {
+    final bytes = utf8.encode(s);
+    final n = math.min(bytes.length, 255);
+    u8(n);
+    _b.add(bytes.sublist(0, n));
+  }
+
+  Uint8List take() => _b.takeBytes();
+}
+
+class _RxBinReader {
+  final Uint8List _data;
+  int _pos = 0;
+
+  _RxBinReader(this._data);
+
+  int u8() => _pos < _data.length ? _data[_pos++] : 0;
+
+  int u16() {
+    final lo = u8();
+    final hi = u8();
+    return lo | (hi << 8);
+  }
+
+  int i16() {
+    final v = u16();
+    return v >= 0x8000 ? v - 0x10000 : v;
+  }
+
+  int u32() {
+    final a = u8();
+    final b = u8();
+    final c = u8();
+    final d = u8();
+    return a | (b << 8) | (c << 16) | (d << 24);
+  }
+
+  String str() {
+    final n = u8();
+    if (_pos + n > _data.length) return '';
+    final s = utf8.decode(_data.sublist(_pos, _pos + n), allowMalformed: true);
+    _pos += n;
+    return s;
+  }
+}
+
+/// 单条药剂模板（亩用量固定，总量按面积计算）
+class _MedSpec {
+  final String name;
+  final String ingredient;
+  final String form;
+  final String reg;
+  final double dose;
+  final String unit;
+  final String note;
+
+  const _MedSpec(this.name, this.ingredient, this.form, this.reg, this.dose,
+      this.unit, this.note);
 }
 
 /// 药剂规则库：按模型类别给出飞防常用处方（登记证号与剂量为参考值）
 class RxRecipeBook {
+  static const _adjuvant = _MedSpec('飞防专用有机硅助剂', '聚醚改性硅氧烷', 'SL',
+      '—', 10, 'ml', '抗飘移、促附着');
+  static const _chlorantraniliprole = _MedSpec('200g/L 氯虫苯甲酰胺悬浮剂',
+      '氯虫苯甲酰胺 200g/L', 'SC', 'PD20183512', 10, 'ml', '防治菜青虫，持效期长');
+  static const _emamectin = _MedSpec('5% 甲氨基阿维菌素苯甲酸盐微乳剂', '甲维盐 5%',
+      'ME', 'PD20096811', 10, 'ml', '复配增效，兼防小菜蛾');
+  static const _azoxystrobin = _MedSpec('25% 嘧菌酯悬浮剂', '嘧菌酯 25%', 'SC',
+      'PD20183512', 30, 'ml', '防治霜霉病，保护+治疗');
+  static const _cymoxanil = _MedSpec('72% 霜脲·锰锌可湿性粉剂',
+      '霜脲氰 8% + 代森锰锌 64%', 'WP', 'PD20096811', 100, 'g', '雨季前保护性喷施');
+  static const _cyantraniliprole = _MedSpec('10% 溴氰虫酰胺悬浮剂', '溴氰虫酰胺 10%',
+      'SC', 'PD20183512', 20, 'ml', '防治白菜螟，注意心叶着药');
+  static const _emamectin15 = _MedSpec('5% 甲氨基阿维菌素苯甲酸盐微乳剂', '甲维盐 5%',
+      'ME', 'PD20096811', 15, 'ml', '轮换用药，延缓抗性');
+  static const _chlorothalonil = _MedSpec('75% 百菌清可湿性粉剂', '百菌清 75%', 'WP',
+      'PD20096811', 100, 'g', '广谱保护性杀菌剂');
+
+  static const List<_MedSpec> _all = [
+    _chlorantraniliprole,
+    _emamectin,
+    _azoxystrobin,
+    _cymoxanil,
+    _cyantraniliprole,
+    _emamectin15,
+    _chlorothalonil,
+    _adjuvant,
+  ];
+
+  static RxMedicine _toMedicine(_MedSpec spec, double area) => RxMedicine(
+        name: spec.name,
+        ingredient: spec.ingredient,
+        form: spec.form,
+        regNo: spec.reg,
+        dosePerMu: spec.dose,
+        doseUnit: spec.unit,
+        total: spec.dose * area,
+        totalUnit: spec.unit,
+        note: spec.note,
+      );
+
+  /// 扫码端按药剂名称还原完整处方
+  static RxMedicine? byName(String name, double area) {
+    for (final spec in _all) {
+      if (spec.name == name) return _toMedicine(spec, area);
+    }
+    return null;
+  }
+
+  static int indexOf(String name) {
+    for (var i = 0; i < _all.length; i++) {
+      if (_all[i].name == name) return i;
+    }
+    return 255;
+  }
+
+  static RxMedicine? at(int index, double area) =>
+      index >= 0 && index < _all.length ? _toMedicine(_all[index], area) : null;
+
   /// [labelIndex] 白菜四分类：0 菜青虫 / 1 霜霉病 / 2 健康 / 3 螟危害
   static List<RxMedicine> medicinesFor(
       ProblemGroup group, double area, double sprayVolume) {
     final list = <RxMedicine>[];
-    void add(String name, String ingredient, String form, String reg,
-        double dose, String unit, String note) {
-      if (list.any((m) => m.name == name)) return;
-      final total = dose * area;
-      list.add(RxMedicine(
-        name: name,
-        ingredient: ingredient,
-        form: form,
-        regNo: reg,
-        dosePerMu: dose,
-        doseUnit: unit,
-        total: unit == 'g' ? total : total,
-        totalUnit: unit == 'g' ? 'g' : 'ml',
-        note: note,
-      ));
+    void add(_MedSpec spec) {
+      if (list.any((m) => m.name == spec.name)) return;
+      list.add(_toMedicine(spec, area));
     }
 
     final name = group.zhName;
     if (name.contains('菜青虫') || group.labelIndex == '0') {
-      add('200g/L 氯虫苯甲酰胺悬浮剂', '氯虫苯甲酰胺 200g/L', 'SC', 'PD20183512',
-          10, 'ml', '防治菜青虫，持效期长');
-      add('5% 甲氨基阿维菌素苯甲酸盐微乳剂', '甲维盐 5%', 'ME', 'PD20096811', 10,
-          'ml', '复配增效，兼防小菜蛾');
+      add(_chlorantraniliprole);
+      add(_emamectin);
     } else if (name.contains('霜霉') || group.labelIndex == '1') {
-      add('25% 嘧菌酯悬浮剂', '嘧菌酯 25%', 'SC', 'PD20183512', 30, 'ml',
-          '防治霜霉病，保护+治疗');
-      add('72% 霜脲·锰锌可湿性粉剂', '霜脲氰 8% + 代森锰锌 64%', 'WP', 'PD20096811',
-          100, 'g', '雨季前保护性喷施');
+      add(_azoxystrobin);
+      add(_cymoxanil);
     } else if (name.contains('螟') || group.labelIndex == '3') {
-      add('10% 溴氰虫酰胺悬浮剂', '溴氰虫酰胺 10%', 'SC', 'PD20183512', 20, 'ml',
-          '防治白菜螟，注意心叶着药');
-      add('5% 甲氨基阿维菌素苯甲酸盐微乳剂', '甲维盐 5%', 'ME', 'PD20096811', 15,
-          'ml', '轮换用药，延缓抗性');
+      add(_cyantraniliprole);
+      add(_emamectin15);
     } else if (!name.contains('健康')) {
-      // 未知病虫害：给出广谱保护性方案
-      add('75% 百菌清可湿性粉剂', '百菌清 75%', 'WP', 'PD20096811', 100, 'g',
-          '广谱保护性杀菌剂');
+      add(_chlorothalonil);
     }
     return list;
   }
 
-  static RxMedicine adjuvant(double area) => RxMedicine(
-        name: '飞防专用有机硅助剂',
-        ingredient: '聚醚改性硅氧烷',
-        form: 'SL',
-        regNo: '—',
-        dosePerMu: 10,
-        doseUnit: 'ml',
-        total: 10 * area,
-        totalUnit: 'ml',
-        note: '抗飘移、促附着',
-      );
+  static RxMedicine adjuvant(double area) => _toMedicine(_adjuvant, area);
 }
 
 /// 根据病虫害记录 + 云种植田块 + 实时天气生成处方单
@@ -363,6 +630,17 @@ class PrescriptionBuilder {
     final zone = CloudSeed.zoneFor(cloud.location);
     final climate = zone.climate;
     final weather = cloud.weather;
+
+    final recordCrop = _cropNameFromRecord(record);
+    // 防御性校验：传入田块的作物必须与记录作物一致，否则视为未关联田块
+    if (plot != null) {
+      final plotCrop =
+          plot.cropId == null ? null : CloudSeed.crops[plot.cropId];
+      if (recordCrop != '未识别作物' && plotCrop?.name != recordCrop) {
+        plot = null;
+      }
+    }
+
     final growth = plot == null ? null : CloudEngine.growth(plot);
     final cropId = plot?.cropId;
     final crop = cropId == null ? null : CloudSeed.crops[cropId];
@@ -444,17 +722,20 @@ class PrescriptionBuilder {
           : '本机农户',
       contact: LocalDatabase().get('user_phone') ?? '—',
       plotName: plot?.name ?? '',
-      plotLocation: (record.locationName.isNotEmpty
-              ? record.locationName
-              : cloud.location.name)
-          .trim(),
-      cropName: crop?.name ?? _cropNameFromRecord(record),
-      growthStage: growth?.stage.name ?? '生长中期',
+      // 无匹配田块时不显示任何田块位置信息
+      plotLocation: plot == null
+          ? ''
+          : (record.locationName.isNotEmpty
+                  ? record.locationName
+                  : cloud.location.name)
+              .trim(),
+      cropName: crop?.name ?? recordCrop,
+      growthStage: growth?.stage.name ?? '未识别生育期',
       area: area,
       areaNote: plot == null
           ? '未关联田块'
           : (plot.polygon.isNotEmpty ? '单地块作业' : '按记录面积估算'),
-      plantYear: '${plot?.plantedAt?.year ?? now.year} 年',
+      plantYear: plot == null ? '' : '${plot.plantedAt?.year ?? now.year} 年',
       targets: targets,
       meds: meds,
       sprayVolume: sprayVolume,
@@ -598,6 +879,10 @@ class PrescriptionBuilder {
     if (temp < 5) return '不宜作业（气温 ${temp.toStringAsFixed(0)}℃ 偏低）';
     return '适宜作业（风速 ≤ 3 m/s）';
   }
+
+  /// 扫码端按风速/气温/降雨还原适飞判定
+  static String flyVerdictFor(double wind, double temp, int rainProb) =>
+      _flyVerdict(wind, temp, rainProb);
 }
 
 /// 气候区无霜期文案（CloudClimate.frostFree 为天数）
