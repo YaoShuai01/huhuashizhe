@@ -1,10 +1,9 @@
-import 'dart:io';
+import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:camera/camera.dart';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
-import 'package:image/image.dart' as img;
 import 'package:permission_handler/permission_handler.dart';
 import 'package:zxing2/qrcode.dart';
 
@@ -15,10 +14,8 @@ import 'prescription_page.dart';
 
 /// 扫描处方单二维码（主页右上角入口）
 ///
-/// 用工程已有的 camera 插件拍照，再用纯 Dart 的 zxing2 解码。
-/// 不引入 MLKit/CameraX 原生库：mobile_scanner 会带进 CameraX 1.3.3，
-/// 与 camera_android_camerax 依赖的 CameraX 1.5.0-beta01 冲突，
-/// 实测导致 MainActivity 启动时 CameraX 初始化 NPE 闪退。
+/// 使用系统相机 + 纯 Dart 二维码解码（zxing2），不依赖 Google MLKit，
+/// 避免部分国产机型在启动时因 MLKit 初始化闪退。
 class PrescriptionScanPage extends StatefulWidget {
   const PrescriptionScanPage({super.key});
 
@@ -26,192 +23,106 @@ class PrescriptionScanPage extends StatefulWidget {
   State<PrescriptionScanPage> createState() => _PrescriptionScanPageState();
 }
 
-class _PrescriptionScanPageState extends State<PrescriptionScanPage>
-    with WidgetsBindingObserver {
-  CameraController? _camera;
+class _PrescriptionScanPageState extends State<PrescriptionScanPage> {
+  CameraController? _controller;
   bool _initializing = true;
+  bool _torch = false;
+  bool _handling = false;
   bool _decoding = false;
-  bool _torchOn = false;
-  String _error = '';
+  String? _error;
+  DateTime _lastDecode = DateTime.fromMillisecondsSinceEpoch(0);
 
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addObserver(this);
     _startCamera();
   }
 
-  @override
-  void dispose() {
-    WidgetsBinding.instance.removeObserver(this);
-    _camera?.dispose();
-    super.dispose();
-  }
-
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    final camera = _camera;
-    if (camera == null || !camera.value.isInitialized) return;
-    try {
-      if (state == AppLifecycleState.inactive) {
-        _camera = null;
-        camera.dispose();
-      } else if (state == AppLifecycleState.resumed) {
-        _startCamera();
-      }
-    } catch (_) {}
-  }
-
   Future<void> _startCamera() async {
-    if (mounted) {
-      setState(() {
-        _initializing = true;
-        _error = '';
-      });
-    }
     var status = await Permission.camera.status;
     if (!status.isGranted) status = await Permission.camera.request();
     if (!status.isGranted) {
-      if (!mounted) return;
-      setState(() {
-        _initializing = false;
-        _error = '需要相机权限才能扫描处方单二维码';
-      });
+      if (mounted) {
+        setState(() {
+          _initializing = false;
+          _error = '需要相机权限才能扫描二维码';
+        });
+      }
       return;
     }
     try {
       final cameras = await availableCameras();
       if (cameras.isEmpty) {
-        if (!mounted) return;
-        setState(() {
-          _initializing = false;
-          _error = '设备没有可用的摄像头';
-        });
+        if (mounted) {
+          setState(() {
+            _initializing = false;
+            _error = '设备无可用摄像头';
+          });
+        }
         return;
       }
       final back =
           cameras.where((c) => c.lensDirection == CameraLensDirection.back);
-      final desc = back.isNotEmpty ? back.first : cameras.first;
       final controller = CameraController(
-        desc,
+        back.isNotEmpty ? back.first : cameras.first,
         ResolutionPreset.high,
+        imageFormatGroup: ImageFormatGroup.yuv420,
         enableAudio: false,
       );
       await controller.initialize();
-      if (!mounted) {
-        await controller.dispose();
-        return;
-      }
-      setState(() {
-        _camera = controller;
-        _initializing = false;
-      });
-    } catch (e) {
-      debugPrint('[Scan] 相机启动失败: $e');
       if (!mounted) return;
       setState(() {
+        _controller = controller;
         _initializing = false;
-        _error = '相机启动失败，请重试';
       });
+      await controller.startImageStream(_onFrame);
+    } catch (e) {
+      debugPrint('[PrescriptionScan] 摄像头启动失败: $e');
+      if (mounted) {
+        setState(() {
+          _initializing = false;
+          _error = '摄像头启动失败，请重试';
+        });
+      }
     }
+  }
+
+  void _onFrame(CameraImage image) {
+    if (_handling || _decoding) return;
+    final now = DateTime.now();
+    if (now.difference(_lastDecode).inMilliseconds < 350) return;
+    _lastDecode = now;
+    if (image.planes.isEmpty) return;
+    _decoding = true;
+    final job = _QrFrame(
+      y: Uint8List.fromList(image.planes[0].bytes),
+      width: image.width,
+      height: image.height,
+      rowStride: image.planes[0].bytesPerRow,
+    );
+    Isolate.run(() => _decodeQrFrame(job)).then((text) {
+      _decoding = false;
+      if (!mounted || text == null || text.isEmpty || _handling) return;
+      final data = PrescriptionData.tryParse(text);
+      if (data == null) return;
+      _handling = true;
+      _controller?.stopImageStream();
+      _showResultSheet(data);
+    }).catchError((e) {
+      _decoding = false;
+    });
   }
 
   Future<void> _toggleTorch() async {
-    final camera = _camera;
-    if (camera == null) return;
+    final controller = _controller;
+    if (controller == null) return;
     try {
-      _torchOn = !_torchOn;
-      await camera.setFlashMode(_torchOn ? FlashMode.torch : FlashMode.off);
-      if (mounted) setState(() {});
-    } catch (_) {
-      _torchOn = false;
-      if (mounted) setState(() {});
-    }
-  }
-
-  Future<void> _capture() async {
-    final camera = _camera;
-    if (camera == null || _decoding || !camera.value.isInitialized) return;
-    setState(() => _decoding = true);
-    try {
-      final file = await camera.takePicture();
-      final bytes = await File(file.path).readAsBytes();
-      final raw = _decodeQr(bytes);
-      if (!mounted) return;
-      if (raw == null) {
-        _toast('没识别到二维码，请把处方单右上角二维码放进取景框再拍一张');
-        return;
-      }
-      final data = PrescriptionData.tryParse(raw);
-      if (data == null) {
-        _toast('这不是处方单二维码');
-        return;
-      }
-      _showResultSheet(data);
-    } catch (e) {
-      debugPrint('[Scan] 拍照识别失败: $e');
-      if (mounted) _toast('识别失败，请重试');
-    } finally {
-      if (mounted) setState(() => _decoding = false);
-    }
-  }
-
-  /// 纯 Dart 解码二维码：缩放后按 0/90/180/270 度依次尝试，兼容拍照方向
-  String? _decodeQr(Uint8List bytes) {
-    var image = img.decodeImage(bytes);
-    if (image == null) return null;
-    final maxSide = image.width > image.height ? image.width : image.height;
-    if (maxSide > 1400) {
-      final scale = 1400 / maxSide;
-      image = img.copyResize(
-        image,
-        width: (image.width * scale).round(),
-        height: (image.height * scale).round(),
-      );
-    }
-    for (var turn = 0; turn < 4; turn++) {
-      final current = turn == 0 ? image! : img.copyRotate(image!, angle: 90);
-      final pixels = Int32List(current.width * current.height);
-      var i = 0;
-      for (final p in current) {
-        pixels[i++] =
-            (0xff << 24) | (p.r.toInt() << 16) | (p.g.toInt() << 8) | p.b.toInt();
-      }
-      try {
-        final source =
-            RGBLuminanceSource(current.width, current.height, pixels);
-        final bitmap = BinaryBitmap(HybridBinarizer(source));
-        return QRCodeReader().decode(bitmap).text;
-      } catch (_) {
-        // 换一个方向再试
-      }
-      image = current;
-    }
-    return null;
-  }
-
-  void _toast(String text) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(text),
-        duration: const Duration(seconds: 2),
-        behavior: SnackBarBehavior.floating,
-      ),
-    );
+      await controller.setFlashMode(_torch ? FlashMode.off : FlashMode.torch);
+      setState(() => _torch = !_torch);
+    } catch (_) {}
   }
 
   void _showResultSheet(PrescriptionData data) {
-    final camera = _camera;
-    try {
-      camera?.pausePreview();
-    } catch (_) {}
-
-    void resume() {
-      try {
-        camera?.resumePreview();
-      } catch (_) {}
-    }
-
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -220,11 +131,12 @@ class _PrescriptionScanPageState extends State<PrescriptionScanPage>
         data: data,
         onClose: () {
           Navigator.pop(sheetContext);
-          resume();
+          _resumeScan();
         },
         onView: () {
           Navigator.pop(sheetContext);
-          resume();
+          if (!mounted) return;
+          _resumeScan();
           Navigator.push(
             context,
             MaterialPageRoute(
@@ -234,7 +146,8 @@ class _PrescriptionScanPageState extends State<PrescriptionScanPage>
         },
         onAddPreset: () {
           Navigator.pop(sheetContext);
-          resume();
+          if (!mounted) return;
+          _resumeScan();
           context.push('/presets/form', extra: {
             '__prefill': true,
             'name': '${data.cropName}飞防预设（${data.id}）',
@@ -250,109 +163,149 @@ class _PrescriptionScanPageState extends State<PrescriptionScanPage>
     );
   }
 
+  void _resumeScan() {
+    if (!mounted) return;
+    setState(() => _handling = false);
+    final controller = _controller;
+    if (controller != null && !controller.value.isStreamingImages) {
+      controller.startImageStream(_onFrame);
+    }
+  }
+
+  @override
+  void dispose() {
+    final controller = _controller;
+    _controller = null;
+    if (controller != null) {
+      if (controller.value.isStreamingImages) {
+        controller.stopImageStream();
+      }
+      controller.dispose();
+    }
+    super.dispose();
+  }
+
   @override
   Widget build(BuildContext context) {
-    final camera = _camera;
     return Scaffold(
       backgroundColor: Colors.black,
       appBar: AppBar(
         title: const Text('识别处方单二维码', style: TextStyle(fontSize: 16)),
         actions: [
           IconButton(
-            tooltip: _torchOn ? '关闭手电筒' : '手电筒',
-            icon: Icon(
-              _torchOn ? Icons.flashlight_on : Icons.flashlight_on_outlined,
-            ),
+            tooltip: '手电筒',
+            icon: Icon(_torch
+                ? Icons.flashlight_on
+                : Icons.flashlight_on_outlined),
             onPressed: _toggleTorch,
           ),
         ],
       ),
-      body: _initializing
-          ? const Center(
-              child: CircularProgressIndicator(color: Colors.white),
-            )
-          : _error.isNotEmpty
-              ? Center(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        _error,
-                        textAlign: TextAlign.center,
-                        style: const TextStyle(color: Colors.white, fontSize: 14),
-                      ),
-                      const SizedBox(height: 12),
-                      OutlinedButton(
-                        onPressed: _startCamera,
-                        style: OutlinedButton.styleFrom(
-                          foregroundColor: Colors.white,
-                          side: const BorderSide(color: Colors.white54),
-                        ),
-                        child: const Text('重试'),
-                      ),
-                    ],
-                  ),
-                )
-              : Stack(
+      body: Stack(
+        fit: StackFit.expand,
+        children: [
+          if (_error != null)
+            Center(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
                   children: [
-                    if (camera != null)
-                      Center(child: CameraPreview(camera)),
-                    Center(
-                      child: Container(
-                        width: 240,
-                        height: 240,
-                        decoration: BoxDecoration(
-                          border: Border.all(color: Colors.white, width: 2),
-                          borderRadius: BorderRadius.circular(16),
-                        ),
-                      ),
-                    ),
-                    Positioned(
-                      left: 0,
-                      right: 0,
-                      bottom: 96,
-                      child: Text(
-                        '把处方单右上角二维码放进取景框\n点下方按钮拍照识别',
+                    const Icon(Icons.no_photography_outlined,
+                        color: Colors.white54, size: 40),
+                    const SizedBox(height: 12),
+                    Text(_error!,
                         textAlign: TextAlign.center,
-                        style: TextStyle(
-                          fontSize: 12,
-                          height: 1.7,
-                          color: Colors.white.withValues(alpha: 0.85),
-                        ),
-                      ),
-                    ),
-                    Positioned(
-                      left: 0,
-                      right: 0,
-                      bottom: 32,
-                      child: Center(
-                        child: ElevatedButton.icon(
-                          onPressed: _decoding ? null : _capture,
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: AppColors.primary,
-                            foregroundColor: Colors.white,
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 28,
-                              vertical: 14,
-                            ),
-                          ),
-                          icon: _decoding
-                              ? const SizedBox(
-                                  width: 16,
-                                  height: 16,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                    color: Colors.white,
-                                  ),
-                                )
-                              : const Icon(Icons.qr_code_scanner, size: 20),
-                          label: Text(_decoding ? '识别中...' : '拍照识别'),
-                        ),
-                      ),
+                        style: const TextStyle(
+                            fontSize: 13, color: Colors.white70)),
+                    const SizedBox(height: 16),
+                    OutlinedButton(
+                      onPressed: () {
+                        setState(() {
+                          _error = null;
+                          _initializing = true;
+                        });
+                        _startCamera();
+                      },
+                      child: const Text('重新尝试',
+                          style: TextStyle(color: Colors.white)),
                     ),
                   ],
                 ),
+              ),
+            )
+          else if (_initializing || _controller == null)
+            const Center(
+              child: CircularProgressIndicator(color: Colors.white),
+            )
+          else
+            CameraPreview(_controller!),
+          // 取景框
+          if (_error == null)
+            Center(
+              child: Container(
+                width: 240,
+                height: 240,
+                decoration: BoxDecoration(
+                  border: Border.all(
+                      color: _handling ? Colors.greenAccent : Colors.white,
+                      width: 2),
+                  borderRadius: BorderRadius.circular(16),
+                ),
+              ),
+            ),
+          Positioned(
+            left: 0,
+            right: 0,
+            bottom: 40,
+            child: Text(
+              '将处方单右上角二维码放入框内\n识别后可直接查看并添加到我的处方单',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                  fontSize: 12,
+                  height: 1.7,
+                  color: Colors.white.withValues(alpha: 0.85)),
+            ),
+          ),
+        ],
+      ),
     );
+  }
+}
+
+/// 相机帧数据（仅保留解码需要的亮度平面）
+class _QrFrame {
+  final Uint8List y;
+  final int width;
+  final int height;
+  final int rowStride;
+
+  const _QrFrame({
+    required this.y,
+    required this.width,
+    required this.height,
+    required this.rowStride,
+  });
+}
+
+/// 在后台 isolate 中解码二维码
+String? _decodeQrFrame(_QrFrame frame) {
+  try {
+    final pixels = Int32List(frame.width * frame.height);
+    for (var y = 0; y < frame.height; y++) {
+      final row = y * frame.rowStride;
+      final offset = y * frame.width;
+      for (var x = 0; x < frame.width; x++) {
+        final v = frame.y[row + x];
+        pixels[offset + x] = 0xFF000000 | (v << 16) | (v << 8) | v;
+      }
+    }
+    final source = RGBLuminanceSource(frame.width, frame.height, pixels);
+    final bitmap = BinaryBitmap(HybridBinarizer(source));
+    final result = QRCodeReader().decode(bitmap);
+    return result.text;
+  } catch (_) {
+    return null;
   }
 }
 
