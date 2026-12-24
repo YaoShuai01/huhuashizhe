@@ -1,6 +1,11 @@
+import 'dart:isolate';
+import 'dart:typed_data';
+
+import 'package:camera/camera.dart';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
-import 'package:mobile_scanner/mobile_scanner.dart';
+import 'package:permission_handler/permission_handler.dart';
+import 'package:zxing2/qrcode.dart';
 
 import '../../../core/theme/app_theme.dart';
 import '../models/prescription_models.dart';
@@ -8,6 +13,9 @@ import '../services/prescription_store.dart';
 import 'prescription_page.dart';
 
 /// 扫描处方单二维码（主页右上角入口）
+///
+/// 使用系统相机 + 纯 Dart 二维码解码（zxing2），不依赖 Google MLKit，
+/// 避免部分国产机型在启动时因 MLKit 初始化闪退。
 class PrescriptionScanPage extends StatefulWidget {
   const PrescriptionScanPage({super.key});
 
@@ -16,45 +24,102 @@ class PrescriptionScanPage extends StatefulWidget {
 }
 
 class _PrescriptionScanPageState extends State<PrescriptionScanPage> {
-  final MobileScannerController _controller = MobileScannerController(
-    detectionSpeed: DetectionSpeed.noDuplicates,
-    formats: const [BarcodeFormat.qrCode],
-  );
+  CameraController? _controller;
+  bool _initializing = true;
+  bool _torch = false;
   bool _handling = false;
+  bool _decoding = false;
+  String? _error;
+  DateTime _lastDecode = DateTime.fromMillisecondsSinceEpoch(0);
 
   @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
+  void initState() {
+    super.initState();
+    _startCamera();
   }
 
-  void _onDetect(BarcodeCapture capture) {
-    if (_handling) return;
-    final raw = capture.barcodes.isEmpty
-        ? null
-        : capture.barcodes.first.rawValue;
-    if (raw == null || raw.isEmpty) return;
-    final data = PrescriptionData.tryParse(raw);
-    if (data == null) {
-      _handling = true;
-      _toast('未识别到处方单，请对准处方单右上角二维码');
-      Future.delayed(const Duration(seconds: 2), () {
-        if (mounted) _handling = false;
-      });
+  Future<void> _startCamera() async {
+    var status = await Permission.camera.status;
+    if (!status.isGranted) status = await Permission.camera.request();
+    if (!status.isGranted) {
+      if (mounted) {
+        setState(() {
+          _initializing = false;
+          _error = '需要相机权限才能扫描二维码';
+        });
+      }
       return;
     }
-    _handling = true;
-    _showResultSheet(data);
+    try {
+      final cameras = await availableCameras();
+      if (cameras.isEmpty) {
+        if (mounted) {
+          setState(() {
+            _initializing = false;
+            _error = '设备无可用摄像头';
+          });
+        }
+        return;
+      }
+      final back =
+          cameras.where((c) => c.lensDirection == CameraLensDirection.back);
+      final controller = CameraController(
+        back.isNotEmpty ? back.first : cameras.first,
+        ResolutionPreset.high,
+        imageFormatGroup: ImageFormatGroup.yuv420,
+        enableAudio: false,
+      );
+      await controller.initialize();
+      if (!mounted) return;
+      setState(() {
+        _controller = controller;
+        _initializing = false;
+      });
+      await controller.startImageStream(_onFrame);
+    } catch (e) {
+      debugPrint('[PrescriptionScan] 摄像头启动失败: $e');
+      if (mounted) {
+        setState(() {
+          _initializing = false;
+          _error = '摄像头启动失败，请重试';
+        });
+      }
+    }
   }
 
-  void _toast(String text) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(text),
-        duration: const Duration(seconds: 2),
-        behavior: SnackBarBehavior.floating,
-      ),
+  void _onFrame(CameraImage image) {
+    if (_handling || _decoding) return;
+    final now = DateTime.now();
+    if (now.difference(_lastDecode).inMilliseconds < 350) return;
+    _lastDecode = now;
+    if (image.planes.isEmpty) return;
+    _decoding = true;
+    final job = _QrFrame(
+      y: Uint8List.fromList(image.planes[0].bytes),
+      width: image.width,
+      height: image.height,
+      rowStride: image.planes[0].bytesPerRow,
     );
+    Isolate.run(() => _decodeQrFrame(job)).then((text) {
+      _decoding = false;
+      if (!mounted || text == null || text.isEmpty || _handling) return;
+      final data = PrescriptionData.tryParse(text);
+      if (data == null) return;
+      _handling = true;
+      _controller?.stopImageStream();
+      _showResultSheet(data);
+    }).catchError((e) {
+      _decoding = false;
+    });
+  }
+
+  Future<void> _toggleTorch() async {
+    final controller = _controller;
+    if (controller == null) return;
+    try {
+      await controller.setFlashMode(_torch ? FlashMode.off : FlashMode.torch);
+      setState(() => _torch = !_torch);
+    } catch (_) {}
   }
 
   void _showResultSheet(PrescriptionData data) {
@@ -66,12 +131,12 @@ class _PrescriptionScanPageState extends State<PrescriptionScanPage> {
         data: data,
         onClose: () {
           Navigator.pop(sheetContext);
-          if (mounted) setState(() => _handling = false);
+          _resumeScan();
         },
         onView: () {
           Navigator.pop(sheetContext);
           if (!mounted) return;
-          setState(() => _handling = false);
+          _resumeScan();
           Navigator.push(
             context,
             MaterialPageRoute(
@@ -82,7 +147,7 @@ class _PrescriptionScanPageState extends State<PrescriptionScanPage> {
         onAddPreset: () {
           Navigator.pop(sheetContext);
           if (!mounted) return;
-          setState(() => _handling = false);
+          _resumeScan();
           context.push('/presets/form', extra: {
             '__prefill': true,
             'name': '${data.cropName}飞防预设（${data.id}）',
@@ -98,6 +163,28 @@ class _PrescriptionScanPageState extends State<PrescriptionScanPage> {
     );
   }
 
+  void _resumeScan() {
+    if (!mounted) return;
+    setState(() => _handling = false);
+    final controller = _controller;
+    if (controller != null && !controller.value.isStreamingImages) {
+      controller.startImageStream(_onFrame);
+    }
+  }
+
+  @override
+  void dispose() {
+    final controller = _controller;
+    _controller = null;
+    if (controller != null) {
+      if (controller.value.isStreamingImages) {
+        controller.stopImageStream();
+      }
+      controller.dispose();
+    }
+    super.dispose();
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -107,28 +194,66 @@ class _PrescriptionScanPageState extends State<PrescriptionScanPage> {
         actions: [
           IconButton(
             tooltip: '手电筒',
-            icon: const Icon(Icons.flashlight_on_outlined),
-            onPressed: () => _controller.toggleTorch(),
+            icon: Icon(_torch
+                ? Icons.flashlight_on
+                : Icons.flashlight_on_outlined),
+            onPressed: _toggleTorch,
           ),
         ],
       ),
       body: Stack(
+        fit: StackFit.expand,
         children: [
-          MobileScanner(
-            controller: _controller,
-            onDetect: _onDetect,
-          ),
+          if (_error != null)
+            Center(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(Icons.no_photography_outlined,
+                        color: Colors.white54, size: 40),
+                    const SizedBox(height: 12),
+                    Text(_error!,
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(
+                            fontSize: 13, color: Colors.white70)),
+                    const SizedBox(height: 16),
+                    OutlinedButton(
+                      onPressed: () {
+                        setState(() {
+                          _error = null;
+                          _initializing = true;
+                        });
+                        _startCamera();
+                      },
+                      child: const Text('重新尝试',
+                          style: TextStyle(color: Colors.white)),
+                    ),
+                  ],
+                ),
+              ),
+            )
+          else if (_initializing || _controller == null)
+            const Center(
+              child: CircularProgressIndicator(color: Colors.white),
+            )
+          else
+            CameraPreview(_controller!),
           // 取景框
-          Center(
-            child: Container(
-              width: 240,
-              height: 240,
-              decoration: BoxDecoration(
-                border: Border.all(color: Colors.white, width: 2),
-                borderRadius: BorderRadius.circular(16),
+          if (_error == null)
+            Center(
+              child: Container(
+                width: 240,
+                height: 240,
+                decoration: BoxDecoration(
+                  border: Border.all(
+                      color: _handling ? Colors.greenAccent : Colors.white,
+                      width: 2),
+                  borderRadius: BorderRadius.circular(16),
+                ),
               ),
             ),
-          ),
           Positioned(
             left: 0,
             right: 0,
@@ -137,12 +262,50 @@ class _PrescriptionScanPageState extends State<PrescriptionScanPage> {
               '将处方单右上角二维码放入框内\n识别后可直接查看并添加到我的处方单',
               textAlign: TextAlign.center,
               style: TextStyle(
-                  fontSize: 12, height: 1.7, color: Colors.white.withValues(alpha: 0.85)),
+                  fontSize: 12,
+                  height: 1.7,
+                  color: Colors.white.withValues(alpha: 0.85)),
             ),
           ),
         ],
       ),
     );
+  }
+}
+
+/// 相机帧数据（仅保留解码需要的亮度平面）
+class _QrFrame {
+  final Uint8List y;
+  final int width;
+  final int height;
+  final int rowStride;
+
+  const _QrFrame({
+    required this.y,
+    required this.width,
+    required this.height,
+    required this.rowStride,
+  });
+}
+
+/// 在后台 isolate 中解码二维码
+String? _decodeQrFrame(_QrFrame frame) {
+  try {
+    final pixels = Int32List(frame.width * frame.height);
+    for (var y = 0; y < frame.height; y++) {
+      final row = y * frame.rowStride;
+      final offset = y * frame.width;
+      for (var x = 0; x < frame.width; x++) {
+        final v = frame.y[row + x];
+        pixels[offset + x] = 0xFF000000 | (v << 16) | (v << 8) | v;
+      }
+    }
+    final source = RGBLuminanceSource(frame.width, frame.height, pixels);
+    final bitmap = BinaryBitmap(HybridBinarizer(source));
+    final result = QRCodeReader().decode(bitmap);
+    return result.text;
+  } catch (_) {
+    return null;
   }
 }
 

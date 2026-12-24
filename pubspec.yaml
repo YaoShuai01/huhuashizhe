@@ -30,7 +30,7 @@ dependencies:
   flutter_secure_storage: 9.2.4
   image_picker: ^1.2.1
   qr_flutter: 4.1.0
-  mobile_scanner: 5.2.3
+  zxing2: 0.2.3
 
 dev_dependencies:
   flutter_test:
