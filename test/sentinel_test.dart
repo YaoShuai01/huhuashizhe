@@ -7,6 +7,7 @@ import 'package:huhuashizhe/features/sentinel/models/sentinel_models.dart';
 import 'package:huhuashizhe/features/sentinel/pages/sentinel_page.dart';
 import 'package:huhuashizhe/features/sentinel/services/sentinel_service.dart';
 import 'package:huhuashizhe/features/services/data/booking_orders.dart';
+import 'package:huhuashizhe/features/services/data/pilot_roster.dart';
 import 'package:huhuashizhe/features/services/pages/booking_page.dart';
 import 'package:huhuashizhe/providers/sentinel_provider.dart';
 import 'package:huhuashizhe/providers/weather_provider.dart';
@@ -59,12 +60,14 @@ FieldPlanting _planting({
 
 void main() {
   setUp(() {
-    // 组件测试不连真实服务器，预约订单走本地存储
+    // 组件测试不连真实服务器，预约订单与飞手名册都走本地数据
     BookingOrderStore.remoteEnabled = false;
+    PilotRosterStore.remoteEnabled = false;
   });
 
   tearDown(() {
     BookingOrderStore.remoteEnabled = true;
+    PilotRosterStore.remoteEnabled = true;
   });
 
   group('生长进度与生育阶段', () {

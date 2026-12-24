@@ -1,25 +1,83 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 import 'package:huhuashizhe/data/local_database.dart';
+import 'package:huhuashizhe/features/auth/data/auth_api.dart';
+import 'package:huhuashizhe/features/auth/data/auth_session.dart';
 import 'package:huhuashizhe/features/classroom/pages/classroom_page.dart';
+import 'package:huhuashizhe/features/services/data/booking_api.dart';
 import 'package:huhuashizhe/features/services/data/booking_orders.dart';
+import 'package:huhuashizhe/features/services/data/pilot_roster.dart';
 import 'package:huhuashizhe/features/services/pages/booking_page.dart';
 import 'package:huhuashizhe/features/services/pages/booking_role_page.dart';
 import 'package:huhuashizhe/features/services/pages/pilot_profile_page.dart';
 import 'package:huhuashizhe/features/services/pages/pilot_workbench_page.dart';
 import 'package:huhuashizhe/features/services/pages/services_page.dart';
 
+/// 飞手列表来自服务器名册，测试里注入三位已登记的飞手
+const List<PilotSummary> _testPilots = [
+  PilotSummary(
+    userId: 101,
+    nickname: '李师傅',
+    region: '监利市新沟镇',
+    pricePerMu: 8,
+    doneCount: 32,
+  ),
+  PilotSummary(
+    userId: 102,
+    nickname: '王师傅',
+    region: '监利市朱河镇',
+    pricePerMu: 7,
+    doneCount: 20,
+  ),
+  PilotSummary(
+    userId: 103,
+    nickname: '赵师傅',
+    region: '监利市尺八镇',
+    pricePerMu: 6,
+    doneCount: 15,
+  ),
+];
+
+/// 假的预约接口：只做内存读写，验证历史订单补交逻辑
+class _FakeBookingApi extends BookingApi {
+  final List<BookingOrder> remote = <BookingOrder>[];
+
+  @override
+  Future<List<BookingOrder>> fetchOrders({int limit = 100}) async =>
+      List<BookingOrder>.from(remote);
+
+  @override
+  Future<BookingOrder> create(BookingOrder order) async {
+    final saved = order.copyWith(
+      id: 'srv-${remote.length + 1}',
+      userId: 7,
+      ownerName: '老农户',
+    );
+    remote.insert(0, saved);
+    return saved;
+  }
+}
+
 void main() {
   setUp(() {
-    // 组件测试不连真实服务器，订单走本地存储
+    // 组件测试不连真实服务器，订单与飞手名册都走本地数据
     BookingOrderStore.remoteEnabled = false;
+    PilotRosterStore.remoteEnabled = false;
+    PilotRosterStore.instance.debugSetPilots(_testPilots);
+    AuthSession.instance.signOut();
     LocalDatabase().remove('booking_role');
     LocalDatabase().remove('booking_orders');
   });
 
   tearDown(() {
     BookingOrderStore.remoteEnabled = true;
+    BookingOrderStore.instance.api = BookingApi();
+    PilotRosterStore.remoteEnabled = true;
+    PilotRosterStore.instance.debugSetPilots(const <PilotSummary>[]);
+    AuthSession.instance.signOut();
   });
 
   testWidgets('服务页展示小课堂板块并可进入小课堂', (tester) async {
@@ -182,40 +240,53 @@ void main() {
     expect(find.text('￥2.40'), findsOneWidget);
   });
 
-  testWidgets('飞手列表支持距离与评分的升序降序', (tester) async {
+  testWidgets('飞手列表来自服务器名册，支持接单数与单价排序', (tester) async {
     await tester.pumpWidget(const MaterialApp(home: BookingPage()));
     await tester.pumpAndSettle();
 
+    // 平台派单 + 三位已登记飞手
     expect(find.text('共 3 位飞手'), findsOneWidget);
+    expect(find.text('平台派单'), findsOneWidget);
+    expect(find.textContaining('监利市新沟镇'), findsOneWidget);
 
-    // 默认按距离升序：最近的李师傅在最上
+    // 默认按接单数降序：接单最多的李师傅排在赵师傅前面
     expect(
       tester.getTopLeft(find.text('李师傅')).dy,
       lessThan(tester.getTopLeft(find.text('赵师傅')).dy),
     );
 
-    // 点「距离」的降序图标：最远的赵师傅移到最上
-    await tester.tap(find.byKey(const ValueKey('sort-距离-desc')));
+    // 按接单数升序：接单最少的赵师傅移到李师傅前面
+    await tester.tap(find.byKey(const ValueKey('sort-接单数-asc')));
     await tester.pumpAndSettle();
     expect(
       tester.getTopLeft(find.text('赵师傅')).dy,
       lessThan(tester.getTopLeft(find.text('李师傅')).dy),
     );
 
-    // 点「评分」的升序图标：4.7 的赵师傅在最上
-    await tester.tap(find.byKey(const ValueKey('sort-评分-asc')));
+    // 按单价升序：6 元/亩的赵师傅在最上
+    await tester.tap(find.byKey(const ValueKey('sort-单价-asc')));
     await tester.pumpAndSettle();
     expect(
       tester.getTopLeft(find.text('赵师傅')).dy,
       lessThan(tester.getTopLeft(find.text('李师傅')).dy),
     );
 
-    // 点「评分」的降序图标：4.9 的李师傅在最上
-    await tester.tap(find.byKey(const ValueKey('sort-评分-desc')));
+    // 按单价降序：8 元/亩的李师傅在最上
+    await tester.tap(find.byKey(const ValueKey('sort-单价-desc')));
     await tester.pumpAndSettle();
     expect(
       tester.getTopLeft(find.text('李师傅')).dy,
       lessThan(tester.getTopLeft(find.text('赵师傅')).dy),
+    );
+
+    // 选中飞手后单价自动带出该飞手的报价
+    await tester.tap(find.text('赵师傅'));
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<TextFormField>(
+        find.widgetWithText(TextFormField, '按亩单价（元/亩）'),
+      ).controller?.text,
+      '6',
     );
   });
 
@@ -355,6 +426,12 @@ void main() {
 
     expect(find.text('作物名称'), findsNothing);
 
+    await tester.dragUntilVisible(
+      find.text('其他'),
+      find.byType(ListView),
+      const Offset(0, -200),
+    );
+    await tester.pumpAndSettle();
     await tester.tap(find.text('其他'));
     await tester.pumpAndSettle();
 
@@ -379,7 +456,52 @@ void main() {
     expect(find.text('作物名称'), findsNothing);
   });
 
+  test('登录前在本机下的订单会自动补交到服务器，「我的预约」不会空白', () async {
+    final legacy = BookingOrder(
+      id: 'local-1',
+      crop: '油菜',
+      area: 30,
+      unitPrice: 8,
+      address: '监利市新沟镇',
+      time: '2026年12月25日 上午',
+      pilotName: '平台派单',
+      contactName: '张叔',
+      phone: '13800001111',
+      createdAt: DateTime(2026, 12, 20),
+    );
+    // 模拟登录前留下的本地订单
+    LocalDatabase().set('booking_orders', jsonEncode([legacy.toJson()]));
+    AuthSession.instance.signIn(
+      const AuthUser(
+        id: 7,
+        loginId: '12345678',
+        nickname: '老农户',
+        token: 'token',
+      ),
+    );
+    final fake = _FakeBookingApi();
+    BookingOrderStore.instance.api = fake;
+    BookingOrderStore.remoteEnabled = true;
+
+    await BookingOrderStore.instance.refresh();
+
+    expect(fake.remote.length, 1, reason: '本机历史订单应补交到服务器');
+    final mine = BookingOrderStore.instance.myOrders;
+    expect(mine.length, 1);
+    expect(mine.first.id, 'srv-1');
+    expect(mine.first.userId, 7);
+  });
+
   testWidgets('飞手工作台可进入资料页并保存资料', (tester) async {
+    // 飞手资料要保存到账号名下，先登录
+    AuthSession.instance.signIn(
+      const AuthUser(
+        id: 101,
+        loginId: '12345678',
+        nickname: '测试飞手',
+        token: 'token',
+      ),
+    );
     final router = GoRouter(
       initialLocation: '/services/booking/pilot',
       routes: [

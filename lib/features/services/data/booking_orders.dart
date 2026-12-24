@@ -224,6 +224,23 @@ class BookingOrderStore extends ChangeNotifier {
   /// 从服务器拉取全部订单并写入本地缓存；失败时保留现有缓存
   Future<void> refresh() async {
     if (!_canUseRemote) return;
+    final me = AuthSession.instance.user.value;
+    if (me == null) return;
+    // 登录前在本机下的单（userId == 0）先补交到服务器，
+    // 这样换设备、重装或换账号后「我的预约」不会一片空白
+    for (final legacy in orders.where((order) => order.userId <= 0).toList()) {
+      try {
+        final saved = await _api.create(
+          legacy.copyWith(userId: me.id, ownerName: me.nickname),
+        );
+        _save([
+          saved,
+          ...orders.where((order) => order.id != legacy.id),
+        ]);
+      } on BookingException {
+        // 单条补交失败不影响其它订单
+      }
+    }
     final remote = await _api.fetchOrders();
     _save(remote);
   }

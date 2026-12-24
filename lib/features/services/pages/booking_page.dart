@@ -10,6 +10,7 @@ import '../../auth/data/auth_session.dart';
 import '../data/booking_api.dart';
 import '../data/booking_orders.dart';
 import '../data/booking_role.dart';
+import '../data/pilot_roster.dart';
 import '../widgets/booking_role_switch.dart';
 
 /// 飞防预约：使用者填写作业信息，预约飞手上门喷洒农药
@@ -38,11 +39,12 @@ class _BookingPageState extends State<BookingPage> {
   static const String _otherCrop = '其他';
   static const List<String> _periods = ['上午', '下午'];
 
-  static const List<_Pilot> _pilots = [
-    _Pilot(name: '李师傅', rating: 4.9, orders: 326, distanceKm: 3.2, price: 8),
-    _Pilot(name: '王师傅', rating: 4.8, orders: 208, distanceKm: 5.6, price: 7),
-    _Pilot(name: '赵师傅', rating: 4.7, orders: 154, distanceKm: 8.1, price: 6),
-  ];
+  /// 平台派单：没有指定飞手时由平台安排，保证农户随时能下单
+  static const _PilotOption _dispatch = _PilotOption(
+    name: '平台派单',
+    region: '',
+    price: 8,
+  );
 
   final _formKey = GlobalKey<FormState>();
   final _areaCtrl = TextEditingController();
@@ -53,12 +55,15 @@ class _BookingPageState extends State<BookingPage> {
   final _noteCtrl = TextEditingController();
   final _cropCtrl = TextEditingController();
 
+  final PilotRosterStore _roster = PilotRosterStore.instance;
+
   String _crop = _crops.first;
   String _period = _periods.first;
-  _Pilot? _pilot = _pilots.first;
-  String _sortField = '距离';
-  bool _distanceAscending = true;
-  bool _ratingAscending = false;
+  _PilotOption _pilot = _dispatch;
+  String _wantedPilotName = '';
+  String _sortField = '接单数';
+  bool _doneAscending = false;
+  bool _priceAscending = true;
   DateTime _date = DateTime.now().add(const Duration(days: 1));
 
   /// 是否正在定位
@@ -67,24 +72,27 @@ class _BookingPageState extends State<BookingPage> {
   /// 定位是否失败，失败时提示手动填写
   bool _locateFailed = false;
 
-  /// 按当前排序字段与方向排列的飞手列表
-  List<_Pilot> get _sortedPilots {
-    final pilots = [..._pilots];
-    if (_sortField == '评分') {
-      pilots.sort((a, b) => _ratingAscending
-          ? a.rating.compareTo(b.rating)
-          : b.rating.compareTo(a.rating));
+  /// 平台派单固定在最前，其余按当前排序字段排列
+  List<_PilotOption> get _sortedPilots {
+    final pilots = _roster.pilots.map(_PilotOption.fromSummary).toList();
+    if (_sortField == '单价') {
+      pilots.sort((a, b) => _priceAscending
+          ? a.price.compareTo(b.price)
+          : b.price.compareTo(a.price));
     } else {
-      pilots.sort((a, b) => _distanceAscending
-          ? a.distanceKm.compareTo(b.distanceKm)
-          : b.distanceKm.compareTo(a.distanceKm));
+      pilots.sort((a, b) => _doneAscending
+          ? a.doneCount.compareTo(b.doneCount)
+          : b.doneCount.compareTo(a.doneCount));
     }
-    return pilots;
+    return [_dispatch, ...pilots];
   }
 
   @override
   void initState() {
     super.initState();
+    // 飞手列表来自服务器：新登记的飞手会自动出现在这里
+    _roster.addListener(_onRosterChanged);
+    _roster.refresh();
     final editing = widget.editing;
     if (editing != null) {
       _applyEditing(editing);
@@ -109,6 +117,36 @@ class _BookingPageState extends State<BookingPage> {
     }
   }
 
+  @override
+  void dispose() {
+    _roster.removeListener(_onRosterChanged);
+    _areaCtrl.dispose();
+    _priceCtrl.dispose();
+    _addressCtrl.dispose();
+    _nameCtrl.dispose();
+    _phoneCtrl.dispose();
+    _noteCtrl.dispose();
+    _cropCtrl.dispose();
+    super.dispose();
+  }
+
+  /// 飞手名册变化（新登记飞手 / 服务器返回）时刷新列表
+  void _onRosterChanged() {
+    if (!mounted) return;
+    setState(() {
+      // 修改订单时飞手列表可能还没拉回来，列表到达后补上原来的飞手
+      final wanted = _wantedPilotName;
+      if (wanted.isNotEmpty && _pilot.name != wanted) {
+        final matched =
+            _roster.pilots.where((pilot) => pilot.nickname == wanted);
+        if (matched.isNotEmpty) {
+          _pilot = _PilotOption.fromSummary(matched.first);
+          _wantedPilotName = '';
+        }
+      }
+    });
+  }
+
   /// 修改预约：把已有订单回填到表单
   void _applyEditing(BookingOrder order) {
     if (_crops.contains(order.crop)) {
@@ -123,10 +161,20 @@ class _BookingPageState extends State<BookingPage> {
     _nameCtrl.text = order.contactName;
     _phoneCtrl.text = order.phone;
     _noteCtrl.text = order.note;
-    _pilot = _pilots.firstWhere(
-      (pilot) => pilot.name == order.pilotName,
-      orElse: () => _pilot ?? _pilots.first,
-    );
+    if (order.pilotName == _dispatch.name || order.pilotName.isEmpty) {
+      _pilot = _dispatch;
+    } else {
+      final matched = _roster.pilots
+          .where((pilot) => pilot.nickname == order.pilotName)
+          .map(_PilotOption.fromSummary);
+      if (matched.isEmpty) {
+        // 飞手列表还没拉回来，先记下名字，等列表到了再选中
+        _pilot = _dispatch;
+        _wantedPilotName = order.pilotName;
+      } else {
+        _pilot = matched.first;
+      }
+    }
     final match = RegExp(r'(\d{4})年(\d{1,2})月(\d{1,2})日\s*(上午|下午)?')
         .firstMatch(order.time);
     if (match != null) {
@@ -187,18 +235,6 @@ class _BookingPageState extends State<BookingPage> {
     });
   }
 
-  @override
-  void dispose() {
-    _areaCtrl.dispose();
-    _priceCtrl.dispose();
-    _addressCtrl.dispose();
-    _nameCtrl.dispose();
-    _phoneCtrl.dispose();
-    _noteCtrl.dispose();
-    _cropCtrl.dispose();
-    super.dispose();
-  }
-
   /// 预估费用 = 作业面积 × 按亩单价，任一为空或非法时不显示
   double? get _estimatedCost {
     final area = double.tryParse(_areaCtrl.text.trim());
@@ -236,12 +272,6 @@ class _BookingPageState extends State<BookingPage> {
 
   Future<void> _submit() async {
     final pilot = _pilot;
-    if (pilot == null) {
-      ScaffoldMessenger.of(context)
-        ..hideCurrentSnackBar()
-        ..showSnackBar(const SnackBar(content: Text('请先选择飞手')));
-      return;
-    }
     if (!_formKey.currentState!.validate()) return;
 
     final editing = widget.editing;
@@ -783,6 +813,7 @@ class _BookingPageState extends State<BookingPage> {
 
   Widget _pilotList() {
     final pilots = _sortedPilots;
+    final registered = pilots.length - 1;
     return Card(
       margin: EdgeInsets.zero,
       clipBehavior: Clip.antiAlias,
@@ -792,17 +823,20 @@ class _BookingPageState extends State<BookingPage> {
             padding: const EdgeInsets.fromLTRB(14, 4, 6, 4),
             child: Row(
               children: [
-                Text(
-                  '共 ${pilots.length} 位飞手',
-                  style: TextStyle(
-                    fontSize: 14,
-                    color: context.palette.textHint,
+                Expanded(
+                  child: Text(
+                    registered > 0
+                        ? '共 $registered 位飞手'
+                        : '暂无飞手，将由平台派单',
+                    style: TextStyle(
+                      fontSize: 14,
+                      color: context.palette.textHint,
+                    ),
                   ),
                 ),
-                const Spacer(),
-                _sortGroup(label: '距离', ascending: _distanceAscending),
+                _sortGroup(label: '接单数', ascending: _doneAscending),
                 const SizedBox(width: 8),
-                _sortGroup(label: '评分', ascending: _ratingAscending),
+                _sortGroup(label: '单价', ascending: _priceAscending),
               ],
             ),
           ),
@@ -815,14 +849,25 @@ class _BookingPageState extends State<BookingPage> {
     );
   }
 
+  /// 选中飞手：同步带上该飞手的按亩报价，预估费用按实际单价计算
+  void _selectPilot(_PilotOption pilot) {
+    setState(() {
+      _pilot = pilot;
+      _wantedPilotName = '';
+      if (pilot.price > 0) {
+        _priceCtrl.text = _trimZero(pilot.price);
+      }
+    });
+  }
+
   /// 切换排序：按指定字段的升序 / 降序排列
   void _applySort(String label, bool ascending) {
     setState(() {
       _sortField = label;
-      if (label == '距离') {
-        _distanceAscending = ascending;
+      if (label == '接单数') {
+        _doneAscending = ascending;
       } else {
-        _ratingAscending = ascending;
+        _priceAscending = ascending;
       }
     });
   }
@@ -889,17 +934,20 @@ class _BookingPageState extends State<BookingPage> {
     );
   }
 
-  Widget _pilotRow(_Pilot pilot) {
-    final selected = pilot.name == _pilot?.name;
+  Widget _pilotRow(_PilotOption pilot) {
+    final selected = pilot.name == _pilot.name;
+    final detail = pilot.isDispatch
+        ? '平台按订单就近安排飞手 · 默认 ${pilot.price.toStringAsFixed(0)} 元/亩'
+        : '${pilot.region.isEmpty ? '未填写服务区域' : pilot.region} · '
+              '已接 ${pilot.doneCount} 单 · ${pilot.price.toStringAsFixed(0)} 元/亩';
     return ElderCareBlock(
-      readText:
-          '飞手${pilot.name}，评分${pilot.rating.toStringAsFixed(1)}，已接${pilot.orders}单，距你${pilot.distanceKm}公里，单价${pilot.price.toStringAsFixed(0)}元每亩',
+      readText: '飞手${pilot.name}，$detail',
       child: Material(
         color: selected
             ? AppColors.primaryLight.withValues(alpha: 0.08)
             : Colors.transparent,
         child: InkWell(
-          onTap: () => setState(() => _pilot = pilot),
+          onTap: () => _selectPilot(pilot),
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
             child: Row(
@@ -912,13 +960,12 @@ class _BookingPageState extends State<BookingPage> {
                     color: AppColors.primaryLight.withValues(alpha: 0.16),
                     shape: BoxShape.circle,
                   ),
-                  child: Text(
-                    pilot.name.substring(0, 1),
-                    style: const TextStyle(
-                      fontSize: 16,
-                      fontWeight: FontWeight.w600,
-                      color: AppColors.primary,
-                    ),
+                  child: Icon(
+                    pilot.isDispatch
+                        ? Icons.support_agent
+                        : Icons.person_outline,
+                    size: 18,
+                    color: AppColors.primary,
                   ),
                 ),
                 const SizedBox(width: 10),
@@ -936,26 +983,33 @@ class _BookingPageState extends State<BookingPage> {
                               color: context.palette.textPrimary,
                             ),
                           ),
-                          const SizedBox(width: 5),
-                          const Icon(
-                            Icons.star_rounded,
-                            size: 14,
-                            color: AppColors.accent,
-                          ),
-                          const SizedBox(width: 2),
-                          Text(
-                            pilot.rating.toStringAsFixed(1),
-                            style: const TextStyle(
-                              fontSize: 14,
-                              color: AppColors.accent,
+                          if (pilot.isDispatch) ...[
+                            const SizedBox(width: 6),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 1,
+                              ),
+                              decoration: BoxDecoration(
+                                color: AppColors.accent.withValues(alpha: 0.14),
+                                borderRadius: BorderRadius.circular(4),
+                              ),
+                              child: const Text(
+                                '推荐',
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w600,
+                                  color: AppColors.accent,
+                                ),
+                              ),
                             ),
-                          ),
+                          ],
                         ],
                       ),
                       const SizedBox(height: 3),
                       Text(
-                        '已接 ${pilot.orders} 单 · 距你 ${pilot.distanceKm} km · ${pilot.price.toStringAsFixed(0)} 元/亩',
-                        maxLines: 1,
+                        detail,
+                        maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                           fontSize: 14,
@@ -1016,21 +1070,33 @@ class _BookingPageState extends State<BookingPage> {
   }
 }
 
-/// 可预约的飞手信息
-class _Pilot {
-  const _Pilot({
+/// 可预约的飞手选项：平台派单 + 服务器名册里的真实飞手
+class _PilotOption {
+  const _PilotOption({
     required this.name,
-    required this.rating,
-    required this.orders,
-    required this.distanceKm,
+    required this.region,
     required this.price,
+    this.droneModel = '',
+    this.doneCount = 0,
+    this.years = 0,
   });
 
   final String name;
-  final double rating;
-  final int orders;
-  final double distanceKm;
-
-  /// 按亩单价（元/亩）
+  final String region;
   final double price;
+  final String droneModel;
+  final int doneCount;
+  final int years;
+
+  /// 平台派单是没有具体账号的兜底选项
+  bool get isDispatch => name == '平台派单';
+
+  factory _PilotOption.fromSummary(PilotSummary pilot) => _PilotOption(
+    name: pilot.nickname,
+    region: pilot.region,
+    price: pilot.pricePerMu,
+    droneModel: pilot.droneModel,
+    doneCount: pilot.doneCount,
+    years: pilot.years,
+  );
 }

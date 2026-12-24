@@ -144,3 +144,20 @@ CREATE TABLE IF NOT EXISTS booking_orders (
   CONSTRAINT fk_booking_user FOREIGN KEY (user_id)
     REFERENCES users (id) ON DELETE CASCADE
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci COMMENT = '飞防预约订单';
+
+-- 飞手名册：账号进入飞手工作台即自动登记，农户下单时从这里选飞手
+CREATE TABLE IF NOT EXISTS pilot_profiles (
+  user_id      INT UNSIGNED  NOT NULL,
+  real_name    VARCHAR(50)   NOT NULL DEFAULT '' COMMENT '真实姓名（仅本人可见）',
+  phone        CHAR(11)      NOT NULL DEFAULT '' COMMENT '联系电话',
+  region       VARCHAR(100)  NOT NULL DEFAULT '' COMMENT '服务区域',
+  drone_model  VARCHAR(50)   NOT NULL DEFAULT '' COMMENT '无人机机型',
+  price_per_mu DECIMAL(10, 2) NOT NULL DEFAULT 8.00 COMMENT '按亩报价（元/亩）',
+  years        INT           NOT NULL DEFAULT 0 COMMENT '从业年限',
+  updated_at   DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP
+                             ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (user_id),
+  KEY idx_pilot_updated (updated_at DESC),
+  CONSTRAINT fk_pilot_user FOREIGN KEY (user_id)
+    REFERENCES users (id) ON DELETE CASCADE
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci COMMENT = '飞手名册';

@@ -123,7 +123,142 @@ async function findOrder(id) {
   return rows.length > 0 ? toJson(rows[0]) : null;
 }
 
+// 飞手名册字段：姓名取账号昵称，已接单数实时统计
+const PILOT_FIELDS = `
+  pp.user_id,
+  u.nickname,
+  pp.real_name,
+  pp.phone,
+  pp.region,
+  pp.drone_model,
+  pp.price_per_mu,
+  pp.years,
+  (SELECT COUNT(*) FROM booking_orders o WHERE o.accepted_by = pp.user_id)
+    AS done_count
+`;
+
+const PILOT_FROM = `
+  FROM pilot_profiles pp
+  JOIN users u ON u.id = pp.user_id
+`;
+
+/** 数据库行 → 飞手结构（农户端只拿到展示用字段，不含真实姓名） */
+function toPilotJson(row, { self = false } = {}) {
+  const data = {
+    userId: row.user_id,
+    nickname: row.nickname,
+    region: row.region ?? '',
+    droneModel: row.drone_model ?? '',
+    pricePerMu: Number(row.price_per_mu),
+    years: Number(row.years ?? 0),
+    doneCount: Number(row.done_count ?? 0),
+  };
+  if (self) {
+    data.realName = row.real_name ?? '';
+    data.phone = row.phone ?? '';
+  }
+  return data;
+}
+
+/** 按账号回查自己的飞手资料 */
+async function findPilot(userId) {
+  const [rows] = await pool.execute(
+    `SELECT ${PILOT_FIELDS} ${PILOT_FROM} WHERE pp.user_id = ?`,
+    [userId],
+  );
+  return rows.length > 0 ? toPilotJson(rows[0], { self: true }) : null;
+}
+
+/** 校验飞手资料：区域与报价必填，机型与姓名选填 */
+function parsePilotBody(body = {}) {
+  const realName = clip(body.realName, 50);
+  const region = clip(body.region, 100);
+  const droneModel = clip(body.droneModel, 50);
+  const phone = clip(body.phone, 11);
+  const price = Number(body.pricePerMu);
+  const years = Number(body.years ?? 0);
+
+  if (!region) throw badRequest('请填写服务区域');
+  if (phone && !/^1\d{10}$/.test(phone)) {
+    throw badRequest('请填写正确的 11 位手机号');
+  }
+  if (!Number.isFinite(price) || price <= 0 || price > 100000) {
+    throw badRequest('请填写正确的每亩报价');
+  }
+  if (!Number.isInteger(years) || years < 0 || years > 80) {
+    throw badRequest('请填写正确的从业年限');
+  }
+  return { realName, region, droneModel, phone, price, years };
+}
+
 export function registerBookingRoutes(app) {
+  // 飞手名册：农户下单的「选择飞手」列表，来自真实登记过飞手资料的账号
+  app.get(
+    '/api/booking/pilots',
+    asyncHandler(async (req, res) => {
+      requireUser(req);
+      const [rows] = await pool.execute(
+        `SELECT ${PILOT_FIELDS} ${PILOT_FROM}
+         ORDER BY done_count DESC, pp.updated_at DESC
+         LIMIT 200`,
+      );
+      res.json({ items: rows.map((row) => toPilotJson(row)) });
+    }),
+  );
+
+  // 登记为飞手：账号进入飞手工作台时调用，已登记则原样返回
+  app.post(
+    '/api/booking/pilot/register',
+    asyncHandler(async (req, res) => {
+      const userId = requireUser(req);
+      await pool.execute(
+        'INSERT IGNORE INTO pilot_profiles (user_id) VALUES (?)',
+        [userId],
+      );
+      res.json({ profile: await findPilot(userId) });
+    }),
+  );
+
+  // 我的飞手资料
+  app.get(
+    '/api/booking/pilot/profile',
+    asyncHandler(async (req, res) => {
+      const userId = requireUser(req);
+      res.json({ profile: await findPilot(userId) });
+    }),
+  );
+
+  // 保存飞手资料（登记 + 更新）
+  app.put(
+    '/api/booking/pilot/profile',
+    asyncHandler(async (req, res) => {
+      const userId = requireUser(req);
+      const data = parsePilotBody(req.body);
+      await pool.execute(
+        `INSERT INTO pilot_profiles
+           (user_id, real_name, phone, region, drone_model, price_per_mu, years)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON DUPLICATE KEY UPDATE
+           real_name = VALUES(real_name),
+           phone = VALUES(phone),
+           region = VALUES(region),
+           drone_model = VALUES(drone_model),
+           price_per_mu = VALUES(price_per_mu),
+           years = VALUES(years)`,
+        [
+          userId,
+          data.realName,
+          data.phone,
+          data.region,
+          data.droneModel,
+          data.price,
+          data.years,
+        ],
+      );
+      res.json({ profile: await findPilot(userId) });
+    }),
+  );
+
   // 全部订单：农户端只看自己的，飞手端能看到所有人下的单
   app.get(
     '/api/booking/orders',
