@@ -4,6 +4,7 @@ import '../../auth/data/auth_api.dart';
 import '../../auth/data/auth_session.dart';
 import '../../auth/data/auth_token_interceptor.dart';
 import 'booking_orders.dart';
+import 'pilot_roster.dart';
 
 /// 预约接口异常，message 可直接展示给用户
 class BookingException implements Exception {
@@ -90,6 +91,63 @@ class BookingApi {
       await _dio.delete<Map<String, dynamic>>('/api/booking/orders/$id');
     } on DioException catch (error) {
       throw BookingException(_message(error, '删除订单失败'));
+    }
+  }
+
+  /// 飞手名册：农户下单时选择飞手用
+  Future<List<PilotSummary>> fetchPilots() async {
+    try {
+      final response = await _dio.get<Map<String, dynamic>>(
+        '/api/booking/pilots',
+      );
+      final items = response.data?['items'];
+      if (items is! List) return const <PilotSummary>[];
+      return items
+          .whereType<Map<String, dynamic>>()
+          .map(PilotSummary.fromJson)
+          .toList();
+    } on DioException catch (error) {
+      throw BookingException(_message(error, '获取飞手列表失败'));
+    }
+  }
+
+  /// 登记为飞手（已有资料时不覆盖）
+  Future<void> registerAsPilot() async {
+    try {
+      await _dio.post<Map<String, dynamic>>('/api/booking/pilot/register');
+    } on DioException catch (error) {
+      throw BookingException(_message(error, '飞手登记失败'));
+    }
+  }
+
+  /// 我的飞手资料，未填写时返回 null
+  Future<PilotProfile?> fetchMyPilotProfile() async {
+    try {
+      final response = await _dio.get<Map<String, dynamic>>(
+        '/api/booking/pilot/profile',
+      );
+      final profile = response.data?['profile'];
+      if (profile is! Map<String, dynamic>) return null;
+      return PilotProfile.fromJson(profile);
+    } on DioException catch (error) {
+      throw BookingException(_message(error, '读取飞手资料失败'));
+    }
+  }
+
+  /// 保存飞手资料
+  Future<PilotProfile> savePilotProfile(PilotProfile profile) async {
+    try {
+      final response = await _dio.put<Map<String, dynamic>>(
+        '/api/booking/pilot/profile',
+        data: profile.toRequestJson(),
+      );
+      final saved = response.data?['profile'];
+      if (saved is! Map<String, dynamic>) {
+        throw const BookingException('保存飞手资料失败');
+      }
+      return PilotProfile.fromJson(saved);
+    } on DioException catch (error) {
+      throw BookingException(_message(error, '保存飞手资料失败'));
     }
   }
 

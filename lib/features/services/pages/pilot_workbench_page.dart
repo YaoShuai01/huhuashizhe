@@ -9,8 +9,8 @@ import '../../../services/voice_service.dart';
 import '../data/booking_api.dart';
 import '../data/booking_orders.dart';
 import '../data/booking_role.dart';
+import '../data/pilot_roster.dart';
 import '../widgets/booking_role_switch.dart';
-import 'pilot_profile_page.dart';
 
 /// 飞手工作台：查看农户订单并接单
 class PilotWorkbenchPage extends StatefulWidget {
@@ -25,6 +25,8 @@ class _PilotWorkbenchPageState extends State<PilotWorkbenchPage> {
 
   BookingOrderStore get _store => BookingOrderStore.instance;
 
+  PilotRosterStore get _roster => PilotRosterStore.instance;
+
   List<BookingOrder> get _pending => _store.pending;
   List<BookingOrder> get _accepted => _store.acceptedOrders;
 
@@ -32,8 +34,12 @@ class _PilotWorkbenchPageState extends State<PilotWorkbenchPage> {
   void initState() {
     super.initState();
     _store.addListener(_onOrdersChanged);
+    _roster.addListener(_onOrdersChanged);
     // 进入工作台先拉取全部农户订单，保证不同飞手看到同一份数据
     _refresh();
+    // 登录的账号自动登记为飞手，新注册的师傅立刻出现在农户的飞手列表里
+    _roster.registerSelf();
+    _roster.loadMyProfile();
   }
 
   Future<void> _refresh() async {
@@ -50,6 +56,7 @@ class _PilotWorkbenchPageState extends State<PilotWorkbenchPage> {
   @override
   void dispose() {
     _store.removeListener(_onOrdersChanged);
+    _roster.removeListener(_onOrdersChanged);
     super.dispose();
   }
 
@@ -234,7 +241,7 @@ class _PilotWorkbenchPageState extends State<PilotWorkbenchPage> {
   }
 
   Widget _profileCard() {
-    final profile = PilotProfileStore.current;
+    final profile = _roster.myProfile;
     return Card(
       margin: EdgeInsets.zero,
       child: ListTile(

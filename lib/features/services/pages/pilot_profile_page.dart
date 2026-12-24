@@ -2,32 +2,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../../core/theme/app_theme.dart';
+import '../../auth/data/auth_session.dart';
+import '../data/booking_api.dart';
+import '../data/pilot_roster.dart';
 
-/// 飞手资料
-class PilotProfile {
-  const PilotProfile({
-    required this.name,
-    required this.phone,
-    required this.region,
-    required this.droneModel,
-    required this.pricePerMu,
-    required this.years,
-  });
-
-  final String name;
-  final String phone;
-  final String region;
-  final String droneModel;
-  final double pricePerMu;
-  final int years;
-}
-
-/// 飞手资料存储：退出页面后仍保留
-class PilotProfileStore {
-  static PilotProfile? current;
-}
-
-/// 飞手资料填写页
+/// 飞手资料填写页：保存后农户下单时就能选到你
 class PilotProfilePage extends StatefulWidget {
   const PilotProfilePage({super.key});
 
@@ -37,27 +16,50 @@ class PilotProfilePage extends StatefulWidget {
 
 class _PilotProfilePageState extends State<PilotProfilePage> {
   final _formKey = GlobalKey<FormState>();
-  late final TextEditingController _name;
-  late final TextEditingController _phone;
-  late final TextEditingController _region;
-  late final TextEditingController _droneModel;
-  late final TextEditingController _price;
-  late final TextEditingController _years;
+  final _name = TextEditingController();
+  final _phone = TextEditingController();
+  final _region = TextEditingController();
+  final _droneModel = TextEditingController();
+  final _price = TextEditingController();
+  final _years = TextEditingController();
+
+  bool _saving = false;
+
+  PilotRosterStore get _store => PilotRosterStore.instance;
 
   @override
   void initState() {
     super.initState();
-    final profile = PilotProfileStore.current;
-    _name = TextEditingController(text: profile?.name ?? '');
-    _phone = TextEditingController(text: profile?.phone ?? '');
-    _region = TextEditingController(text: profile?.region ?? '');
-    _droneModel = TextEditingController(text: profile?.droneModel ?? '');
-    _price = TextEditingController(
-      text: profile == null ? '' : profile.pricePerMu.toStringAsFixed(0),
-    );
-    _years = TextEditingController(
-      text: profile == null ? '' : '${profile.years}',
-    );
+    _fill(_store.myProfile);
+    // 从服务器读回已保存的资料
+    _store.loadMyProfile().then((_) {
+      if (!mounted) return;
+      _fill(_store.myProfile);
+    });
+  }
+
+  /// 把资料回填到表单（只在输入框为空时覆盖，避免冲掉用户正在改的内容）
+  void _fill(PilotProfile? profile) {
+    if (profile == null) return;
+    setState(() {
+      if (_name.text.isEmpty) _name.text = profile.name;
+      if (_phone.text.isEmpty) _phone.text = profile.phone;
+      if (_region.text.isEmpty) _region.text = profile.region;
+      if (_droneModel.text.isEmpty) _droneModel.text = profile.droneModel;
+      if (_price.text.isEmpty && profile.pricePerMu > 0) {
+        _price.text = _trimZero(profile.pricePerMu);
+      }
+      if (_years.text.isEmpty && profile.years > 0) {
+        _years.text = '${profile.years}';
+      }
+    });
+  }
+
+  static String _trimZero(double value) {
+    final text = value.toStringAsFixed(2);
+    if (text.endsWith('.00')) return text.substring(0, text.length - 3);
+    if (text.endsWith('0')) return text.substring(0, text.length - 1);
+    return text;
   }
 
   @override
@@ -71,22 +73,39 @@ class _PilotProfilePageState extends State<PilotProfilePage> {
     super.dispose();
   }
 
-  void _submit() {
+  Future<void> _submit() async {
     if (!_formKey.currentState!.validate()) return;
-    PilotProfileStore.current = PilotProfile(
+    if (!AuthSession.instance.isLoggedIn) {
+      _toast('请先登录后再保存飞手资料');
+      return;
+    }
+    final profile = PilotProfile(
       name: _name.text.trim(),
       phone: _phone.text.trim(),
       region: _region.text.trim(),
-      droneModel: _droneModel.text.trim().isEmpty
-          ? '未填写'
-          : _droneModel.text.trim(),
+      droneModel: _droneModel.text.trim(),
       pricePerMu: double.parse(_price.text.trim()),
       years: int.parse(_years.text.trim()),
     );
+    setState(() => _saving = true);
+    try {
+      await _store.saveMyProfile(profile);
+    } on BookingException catch (error) {
+      if (!mounted) return;
+      setState(() => _saving = false);
+      _toast(error.message);
+      return;
+    }
+    if (!mounted) return;
+    setState(() => _saving = false);
+    _toast('飞手资料已保存，农户下单时可以选择你');
+    Navigator.of(context).pop();
+  }
+
+  void _toast(String text) {
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
-      ..showSnackBar(const SnackBar(content: Text('飞手资料已保存')));
-    Navigator.of(context).pop();
+      ..showSnackBar(SnackBar(content: Text(text)));
   }
 
   @override
@@ -174,8 +193,8 @@ class _PilotProfilePageState extends State<PilotProfilePage> {
             SizedBox(
               height: 46,
               child: FilledButton(
-                onPressed: _submit,
-                child: const Text('保存资料'),
+                onPressed: _saving ? null : _submit,
+                child: Text(_saving ? '保存中…' : '保存资料'),
               ),
             ),
           ],
