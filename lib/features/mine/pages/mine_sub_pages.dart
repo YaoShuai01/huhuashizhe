@@ -1373,6 +1373,15 @@ class VersionInfoPage extends ConsumerWidget {
   List<Widget> _buildUpdateHistory() {
     final histories = [
       {
+        'version': 'v3.14.4',
+        'date': '2026-12-24',
+        'content': [
+          '图传发现优化：并发探测 + 记住上次 P4 地址，重连更快、扫描更安静',
+          'P4 6 秒无画面且视觉板在线时自动回退 JPEG，不再干等报错',
+          'H.264 模式暂停视觉板推流让出 WiFi 带宽，图传模式记忆上次选择',
+        ],
+      },
+      {
         'version': 'v3.14.3',
         'date': '2026-12-24',
         'content': [
