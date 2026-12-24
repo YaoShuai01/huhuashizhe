@@ -102,6 +102,50 @@ class _PrescriptionPageState extends State<PrescriptionPage> {
     );
   }
 
+  /// 放大二维码，方便两台手机现场扫码
+  void _showLargeQr() {
+    final width = MediaQuery.sizeOf(context).width;
+    final qrSize = (width - 84).clamp(200.0, 300.0).toDouble();
+    showDialog<void>(
+      context: context,
+      barrierColor: Colors.black87,
+      builder: (ctx) => Dialog(
+        backgroundColor: Colors.white,
+        insetPadding: const EdgeInsets.all(18),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 18, 16, 10),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Text('处方单二维码',
+                  style:
+                      TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
+              const SizedBox(height: 10),
+              QrImageView(
+                data: data.toQrPayload(),
+                size: qrSize,
+                padding: EdgeInsets.zero,
+                backgroundColor: Colors.white,
+                errorCorrectionLevel: QrErrorCorrectLevel.L,
+              ),
+              const SizedBox(height: 8),
+              const Text('请让对方用「识别处方单二维码」扫描',
+                  style: TextStyle(fontSize: 11, color: Color(0xFF5E6B62))),
+              const SizedBox(height: 2),
+              Text(data.id,
+                  style:
+                      const TextStyle(fontSize: 9, color: Color(0xFF8C9C92))),
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('关闭'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -258,12 +302,15 @@ class _PrescriptionPageState extends State<PrescriptionPage> {
           Column(
             crossAxisAlignment: CrossAxisAlignment.end,
             children: [
-              QrImageView(
-                data: data.toQrPayload(),
-                size: 108,
-                padding: EdgeInsets.zero,
-                backgroundColor: Colors.white,
-                errorCorrectionLevel: QrErrorCorrectLevel.L,
+              GestureDetector(
+                onTap: _showLargeQr,
+                child: QrImageView(
+                  data: data.toQrPayload(),
+                  size: 108,
+                  padding: EdgeInsets.zero,
+                  backgroundColor: Colors.white,
+                  errorCorrectionLevel: QrErrorCorrectLevel.L,
+                ),
               ),
               const SizedBox(height: 2),
               Text('处方编号：${data.id}',
@@ -272,7 +319,7 @@ class _PrescriptionPageState extends State<PrescriptionPage> {
               Text('开具日期：${data.dateTimeText}',
                   style:
                       const TextStyle(fontSize: 7, color: Color(0xFF5E6B62))),
-              const Text('扫码查看电子处方',
+              const Text('点击二维码放大供对方扫描',
                   style: TextStyle(fontSize: 6.5, color: _green)),
             ],
           ),

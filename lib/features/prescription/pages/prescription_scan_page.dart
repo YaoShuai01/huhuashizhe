@@ -142,7 +142,16 @@ class _PrescriptionScanPageState extends State<PrescriptionScanPage> {
       final picked = await ImagePicker().pickImage(source: ImageSource.gallery);
       if (picked == null) return;
       _handling = true;
-      final text = await Isolate.run(() => _decodeQrFile(picked.path));
+      setState(() {});
+      final path = picked.path;
+      String? text;
+      try {
+        // isolate 只接收路径字符串，避免跨 isolate 传递 XFile 失败
+        text = await Isolate.run(() => _decodeQrFile(path));
+      } catch (e) {
+        debugPrint('[PrescriptionScan] isolate 解码失败，改主线程: $e');
+        text = _decodeQrFile(path);
+      }
       if (!mounted) return;
       if (text == null || text.isEmpty) {
         _toast('图片中未识别到处方单二维码，请选择清晰的照片');
@@ -366,7 +375,8 @@ String? _decodeQrFrame(_QrFrame frame) {
     }
     final source = RGBLuminanceSource(frame.width, frame.height, pixels);
     final bitmap = BinaryBitmap(HybridBinarizer(source));
-    final result = QRCodeReader().decode(bitmap);
+    final hints = DecodeHints()..put(DecodeHintType.tryHarder);
+    final result = QRCodeReader().decode(bitmap, hints: hints);
     return result.text;
   } catch (_) {
     return null;
@@ -396,8 +406,10 @@ String? _decodeQrFile(String path) {
     }
     final source = RGBLuminanceSource(image.width, image.height, pixels);
     final bitmap = BinaryBitmap(HybridBinarizer(source));
-    return QRCodeReader().decode(bitmap).text;
-  } catch (_) {
+    final hints = DecodeHints()..put(DecodeHintType.tryHarder);
+    return QRCodeReader().decode(bitmap, hints: hints).text;
+  } catch (e) {
+    debugPrint('[PrescriptionScan] 图片解码失败: $e');
     return null;
   }
 }
