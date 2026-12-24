@@ -1373,6 +1373,16 @@ class VersionInfoPage extends ConsumerWidget {
   List<Widget> _buildUpdateHistory() {
     final histories = [
       {
+        'version': 'v3.14.8',
+        'date': '2026-12-24',
+        'content': [
+          '处方单改为 A4 固定版式，查看与打印分页更整齐',
+          '二维码改紧凑二进制编码，体积缩小六成以上，同样内容更好扫',
+          '田块匹配更严格：作物或地块不一致时不自动关联',
+          '扫码端同时兼容旧版 RXZ1 处方码，历史处方单仍可识别',
+        ],
+      },
+      {
         'version': 'v3.14.7',
         'date': '2026-12-24',
         'content': [
