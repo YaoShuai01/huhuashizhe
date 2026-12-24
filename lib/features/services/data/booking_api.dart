@@ -111,10 +111,16 @@ class BookingApi {
     }
   }
 
-  /// 登记为飞手（已有资料时不覆盖）
-  Future<void> registerAsPilot() async {
+  /// 登记为飞手（已有资料时不覆盖），带定位用于农户端按距离排序
+  Future<void> registerAsPilot({double? lat, double? lng}) async {
     try {
-      await _dio.post<Map<String, dynamic>>('/api/booking/pilot/register');
+      await _dio.post<Map<String, dynamic>>(
+        '/api/booking/pilot/register',
+        data: {
+          if (lat != null && lng != null) 'lat': lat,
+          if (lat != null && lng != null) 'lng': lng,
+        },
+      );
     } on DioException catch (error) {
       throw BookingException(_message(error, '飞手登记失败'));
     }

@@ -154,6 +154,8 @@ CREATE TABLE IF NOT EXISTS pilot_profiles (
   drone_model  VARCHAR(50)   NOT NULL DEFAULT '' COMMENT '无人机机型',
   price_per_mu DECIMAL(10, 2) NOT NULL DEFAULT 8.00 COMMENT '按亩报价（元/亩）',
   years        INT           NOT NULL DEFAULT 0 COMMENT '从业年限',
+  lat          DECIMAL(10, 7)         DEFAULT NULL COMMENT '登记定位纬度，用于按距离排序',
+  lng          DECIMAL(10, 7)         DEFAULT NULL COMMENT '登记定位经度',
   updated_at   DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP
                              ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (user_id),

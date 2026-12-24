@@ -1,5 +1,7 @@
 import 'package:flutter/foundation.dart';
+import 'package:permission_handler/permission_handler.dart';
 
+import '../../../services/gps_location_service.dart';
 import '../../auth/data/auth_session.dart';
 import 'booking_api.dart';
 
@@ -13,6 +15,8 @@ class PilotSummary {
     this.pricePerMu = 0,
     this.years = 0,
     this.doneCount = 0,
+    this.lat,
+    this.lng,
   });
 
   final int userId;
@@ -29,6 +33,10 @@ class PilotSummary {
   /// 已接单数
   final int doneCount;
 
+  /// 登记定位（可能为空，农户端按距离排序时用到）
+  final double? lat;
+  final double? lng;
+
   factory PilotSummary.fromJson(Map<String, dynamic> json) => PilotSummary(
     userId: (json['userId'] as num?)?.toInt() ?? 0,
     nickname: '${json['nickname'] ?? ''}',
@@ -37,6 +45,8 @@ class PilotSummary {
     pricePerMu: (json['pricePerMu'] as num?)?.toDouble() ?? 0,
     years: (json['years'] as num?)?.toInt() ?? 0,
     doneCount: (json['doneCount'] as num?)?.toInt() ?? 0,
+    lat: (json['lat'] as num?)?.toDouble(),
+    lng: (json['lng'] as num?)?.toDouble(),
   );
 }
 
@@ -49,6 +59,8 @@ class PilotProfile {
     required this.droneModel,
     required this.pricePerMu,
     required this.years,
+    this.lat,
+    this.lng,
   });
 
   final String name;
@@ -58,6 +70,10 @@ class PilotProfile {
   final double pricePerMu;
   final int years;
 
+  /// 保存资料时的定位，用于农户端按距离排序
+  final double? lat;
+  final double? lng;
+
   Map<String, dynamic> toRequestJson() => {
     'realName': name,
     'phone': phone,
@@ -65,6 +81,8 @@ class PilotProfile {
     'droneModel': droneModel,
     'pricePerMu': pricePerMu,
     'years': years,
+    if (lat != null && lng != null) 'lat': lat,
+    if (lat != null && lng != null) 'lng': lng,
   };
 
   factory PilotProfile.fromJson(Map<String, dynamic> json) => PilotProfile(
@@ -74,6 +92,8 @@ class PilotProfile {
     droneModel: '${json['droneModel'] ?? ''}',
     pricePerMu: (json['pricePerMu'] as num?)?.toDouble() ?? 0,
     years: (json['years'] as num?)?.toInt() ?? 0,
+    lat: (json['lat'] as num?)?.toDouble(),
+    lng: (json['lng'] as num?)?.toDouble(),
   );
 }
 
@@ -130,13 +150,32 @@ class PilotRosterStore extends ChangeNotifier {
     }
   }
 
-  /// 登记为飞手：进入飞手工作台时调用，新注册的账号会立即出现在农户的飞手列表里
+  /// 登记为飞手：进入飞手工作台时调用，新注册的账号会立即出现在农户的飞手列表里。
+  /// 同时上报当前定位，农户端才能按距离排序。
   Future<void> registerSelf() async {
     if (!_canUseRemote) return;
+    final location = await currentLocation();
     try {
-      await _api.registerAsPilot();
+      await _api.registerAsPilot(lat: location?.lat, lng: location?.lng);
     } on BookingException {
       // 登记失败不阻塞接单
+    }
+  }
+
+  /// 取当前定位（无权限或失败时返回 null，不影响主流程）
+  Future<GpsLocation?> currentLocation() async {
+    // 测试环境没有定位插件，直接返回空
+    if (!remoteEnabled) return null;
+    try {
+      final permission = await Permission.locationWhenInUse.request();
+      if (!permission.isGranted &&
+          !permission.isLimited &&
+          !permission.isProvisional) {
+        return null;
+      }
+      return await GpsLocationService.getCurrentLocation();
+    } catch (_) {
+      return null;
     }
   }
 

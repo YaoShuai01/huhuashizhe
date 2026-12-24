@@ -79,6 +79,10 @@ class _PilotProfilePageState extends State<PilotProfilePage> {
       _toast('请先登录后再保存飞手资料');
       return;
     }
+    setState(() => _saving = true);
+    // 带上当前定位，农户端才能按距离排序；取不到时保留上次坐标
+    final location = await _store.currentLocation();
+    final previous = _store.myProfile;
     final profile = PilotProfile(
       name: _name.text.trim(),
       phone: _phone.text.trim(),
@@ -86,8 +90,9 @@ class _PilotProfilePageState extends State<PilotProfilePage> {
       droneModel: _droneModel.text.trim(),
       pricePerMu: double.parse(_price.text.trim()),
       years: int.parse(_years.text.trim()),
+      lat: location?.lat ?? previous?.lat,
+      lng: location?.lng ?? previous?.lng,
     );
-    setState(() => _saving = true);
     try {
       await _store.saveMyProfile(profile);
     } on BookingException catch (error) {

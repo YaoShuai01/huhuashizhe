@@ -1,3 +1,5 @@
+import 'dart:math';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:permission_handler/permission_handler.dart';
@@ -30,6 +32,13 @@ class BookingPage extends StatefulWidget {
   /// 传入订单时进入「修改预约」模式
   final BookingOrder? editing;
 
+  /// 测试用：注入农户定位，便于验证按距离排序
+  @visibleForTesting
+  static double? debugMyLat;
+
+  @visibleForTesting
+  static double? debugMyLng;
+
   @override
   State<BookingPage> createState() => _BookingPageState();
 }
@@ -61,7 +70,14 @@ class _BookingPageState extends State<BookingPage> {
   String _period = _periods.first;
   _PilotOption _pilot = _dispatch;
   String _wantedPilotName = '';
+  String _sortField = '距离';
+  bool _distanceAscending = true;
+  bool _priceAscending = true;
   DateTime _date = DateTime.now().add(const Duration(days: 1));
+
+  /// 农户当前定位，用于计算飞手距离（定位失败时距离显示未知）
+  double? _myLat;
+  double? _myLng;
 
   /// 是否正在定位
   bool _locating = false;
@@ -69,15 +85,40 @@ class _BookingPageState extends State<BookingPage> {
   /// 定位是否失败，失败时提示手动填写
   bool _locateFailed = false;
 
-  /// 平台派单固定在最前，其余按服务器返回的顺序（接单多的在前）
-  List<_PilotOption> get _pilotOptions => [
-    _dispatch,
-    ..._roster.pilots.map(_PilotOption.fromSummary),
-  ];
+  /// 平台派单固定在最前，其余按当前排序字段排列（距离未知的排最后）
+  List<_PilotOption> get _pilotOptions {
+    final pilots = _roster.pilots
+        .map(
+          (pilot) =>
+              _PilotOption.fromSummary(pilot, myLat: _myLat, myLng: _myLng),
+        )
+        .toList();
+    if (_sortField == '单价') {
+      pilots.sort(
+        (a, b) => _priceAscending
+            ? a.price.compareTo(b.price)
+            : b.price.compareTo(a.price),
+      );
+    } else {
+      pilots.sort((a, b) {
+        final left = a.distanceKm;
+        final right = b.distanceKm;
+        if (left == null && right == null) return 0;
+        if (left == null) return 1;
+        if (right == null) return -1;
+        return _distanceAscending
+            ? left.compareTo(right)
+            : right.compareTo(left);
+      });
+    }
+    return [_dispatch, ...pilots];
+  }
 
   @override
   void initState() {
     super.initState();
+    _myLat = BookingPage.debugMyLat;
+    _myLng = BookingPage.debugMyLng;
     // 飞手列表来自服务器：新登记的飞手会自动出现在这里
     _roster.addListener(_onRosterChanged);
     _roster.refresh();
@@ -202,6 +243,8 @@ class _BookingPageState extends State<BookingPage> {
           gps = await GpsLocationService.getCurrentLocation();
         }
         if (gps != null) {
+          _myLat = gps.lat;
+          _myLng = gps.lng;
           address =
               (await GpsLocationService.reverseGeocode(gps.lat, gps.lng))
                   ?.trim();
@@ -806,11 +849,86 @@ class _BookingPageState extends State<BookingPage> {
       clipBehavior: Clip.antiAlias,
       child: Column(
         children: [
+          // 排序：距离、单价各一个箭头，点击同一字段可切换升降序
+          Padding(
+            padding: const EdgeInsets.fromLTRB(14, 2, 6, 2),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                _sortButton(
+                  label: '距离',
+                  ascending: _distanceAscending,
+                  onTap: () => _toggleSort('距离'),
+                ),
+                const SizedBox(width: 10),
+                _sortButton(
+                  label: '单价',
+                  ascending: _priceAscending,
+                  onTap: () => _toggleSort('单价'),
+                ),
+              ],
+            ),
+          ),
           for (var i = 0; i < pilots.length; i++) ...[
-            if (i > 0) const Divider(height: 1, indent: 58, endIndent: 14),
+            const Divider(height: 1, indent: 58, endIndent: 14),
             _pilotRow(pilots[i]),
           ],
         ],
+      ),
+    );
+  }
+
+  /// 切换排序：点首次切换字段，再点同一字段则反转方向
+  void _toggleSort(String label) {
+    setState(() {
+      if (label == '距离') {
+        if (_sortField == '距离') {
+          _distanceAscending = !_distanceAscending;
+        } else {
+          _sortField = '距离';
+        }
+      } else {
+        if (_sortField == '单价') {
+          _priceAscending = !_priceAscending;
+        } else {
+          _sortField = '单价';
+        }
+      }
+    });
+  }
+
+  Widget _sortButton({
+    required String label,
+    required bool ascending,
+    required VoidCallback onTap,
+  }) {
+    final active = _sortField == label;
+    final color = active ? AppColors.primary : context.palette.textHint;
+    return InkWell(
+      key: ValueKey('sort-$label'),
+      borderRadius: BorderRadius.circular(8),
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 14,
+                fontWeight: active ? FontWeight.w600 : FontWeight.w400,
+                color: color,
+              ),
+            ),
+            const SizedBox(width: 2),
+            Icon(
+              ascending ? Icons.arrow_upward : Icons.arrow_downward,
+              size: 14,
+              color: color,
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -828,10 +946,12 @@ class _BookingPageState extends State<BookingPage> {
 
   Widget _pilotRow(_PilotOption pilot) {
     final selected = pilot.name == _pilot.name;
+    final distance = pilot.distanceKm;
     final detail = pilot.isDispatch
         ? '平台按订单就近安排飞手 · 默认 ${pilot.price.toStringAsFixed(0)} 元/亩'
         : '${pilot.region.isEmpty ? '未填写服务区域' : pilot.region} · '
-              '已接 ${pilot.doneCount} 单 · ${pilot.price.toStringAsFixed(0)} 元/亩';
+              '${distance == null ? '距离未知' : '距你 ${distance.toStringAsFixed(1)} km'} · '
+              '${pilot.price.toStringAsFixed(0)} 元/亩';
     return ElderCareBlock(
       readText: '飞手${pilot.name}，$detail',
       child: Material(
@@ -971,6 +1091,7 @@ class _PilotOption {
     this.droneModel = '',
     this.doneCount = 0,
     this.years = 0,
+    this.distanceKm,
   });
 
   final String name;
@@ -980,15 +1101,49 @@ class _PilotOption {
   final int doneCount;
   final int years;
 
+  /// 距农户的距离（公里），双方任一方没有定位时为 null
+  final double? distanceKm;
+
   /// 平台派单是没有具体账号的兜底选项
   bool get isDispatch => name == '平台派单';
 
-  factory _PilotOption.fromSummary(PilotSummary pilot) => _PilotOption(
-    name: pilot.nickname,
-    region: pilot.region,
-    price: pilot.pricePerMu,
-    droneModel: pilot.droneModel,
-    doneCount: pilot.doneCount,
-    years: pilot.years,
-  );
+  factory _PilotOption.fromSummary(
+    PilotSummary pilot, {
+    double? myLat,
+    double? myLng,
+  }) {
+    final lat = pilot.lat;
+    final lng = pilot.lng;
+    final distance = (myLat == null || myLng == null || lat == null || lng == null)
+        ? null
+        : _distanceKm(myLat, myLng, lat, lng);
+    return _PilotOption(
+      name: pilot.nickname,
+      region: pilot.region,
+      price: pilot.pricePerMu,
+      droneModel: pilot.droneModel,
+      doneCount: pilot.doneCount,
+      years: pilot.years,
+      distanceKm: distance,
+    );
+  }
+
+  /// 两点间球面距离（公里），haversine 公式
+  static double _distanceKm(
+    double lat1,
+    double lng1,
+    double lat2,
+    double lng2,
+  ) {
+    const earthRadiusKm = 6371.0;
+    double rad(double degree) => degree * pi / 180;
+    final dLat = rad(lat2 - lat1);
+    final dLng = rad(lng2 - lng1);
+    final sinLat = sin(dLat / 2);
+    final sinLng = sin(dLng / 2);
+    final h =
+        sinLat * sinLat +
+        cos(rad(lat1)) * cos(rad(lat2)) * sinLng * sinLng;
+    return earthRadiusKm * 2 * asin(h > 1 ? 1 : h);
+  }
 }
