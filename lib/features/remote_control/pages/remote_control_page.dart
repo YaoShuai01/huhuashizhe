@@ -53,8 +53,10 @@ class _RemoteControlPageState extends ConsumerState<RemoteControlPage>
   int _trimYaw = 0; // 航向微调，单位 0.1 度/秒
   bool _trimBusy = false;
 
-  // P4 H.264 图传：P4 → 飞控 SPI → 飞控 WiFi(UDP 8889) → 本机中转 HTTP → FVP 解码
+  // P4 H.264 图传：P4 → 飞控 AP → 手机 UDP 5000 → 本机中转 HTTP → FVP 解码
   bool _useH264 = true;
+  static const String _videoModeKey = 'video_link_mode';
+  static const String _p4IpKey = 'p4_board_ip';
   /// 进过后台/熄屏：切回时必须重建 FVP，否则 HTTP 缓冲里的旧帧会累积成延迟
   bool _needH264Rebuild = false;
   VideoPlayerController? _h264;
@@ -62,6 +64,7 @@ class _RemoteControlPageState extends ConsumerState<RemoteControlPage>
   bool _h264Loading = false;
   String? _h264Error;
   Timer? _h264UiTimer;
+  Timer? _h264FallbackTimer; // P4 无画面且 S3 在线时自动回退 JPEG
 
   // 北斗卫星实时状态（用于底部遥测与起飞播报）
   StreamSubscription<GnssSnapshot>? _gnssSub;
@@ -109,8 +112,11 @@ class _RemoteControlPageState extends ConsumerState<RemoteControlPage>
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
     _initUdp();
     _initGnss();
-    // 视觉板图传：进入遥控页自动开播，画面显示在中央预留区
-    _vision.start();
+    // 图传模式沿用上次选择（默认 H.264）；JPEG 模式才让 S3 推流，
+    // H.264 模式仅静默探测 S3 在线，自动回退时再启动推流。
+    _useH264 = LocalDatabase().get(_videoModeKey) != 'jpeg';
+    // 视觉板图传：进入遥控页自动发现，画面显示在中央预留区
+    _vision.start(autoStream: !_useH264);
     _vision.photoNotifier.addListener(_onPhoto);
     // 病虫害识别：订阅图传帧（识别开关打开后消费帧做推理）
     _vision.frameNotifier.addListener(_onVisionFrame);
@@ -141,6 +147,7 @@ class _RemoteControlPageState extends ConsumerState<RemoteControlPage>
     _h264RecogTimer?.cancel();
     _h264?.dispose();
     _h264UiTimer?.cancel();
+    _h264FallbackTimer?.cancel();
     _relay?.dispose();
     super.dispose();
   }
@@ -189,29 +196,52 @@ class _RemoteControlPageState extends ConsumerState<RemoteControlPage>
 
   /// 连接 H.264 图传：先起 UDP 中转（收飞控视频并本地转成 HTTP 流），FVP 负责解码
   Future<void> _initH264() async {
-    if (_h264 != null) return;
+    if (!_useH264 || _h264 != null || _h264Loading) return;
     setState(() {
       _h264Loading = true;
       _h264Error = null;
+    });
+    // 自动回退：P4 迟迟无画面且 S3 视觉板在线 → 切 JPEG，避免干等 10 秒超时
+    _h264FallbackTimer?.cancel();
+    _h264FallbackTimer = Timer(const Duration(seconds: 6), () {
+      if (!mounted || !_useH264) return;
+      if (_h264?.value.isInitialized ?? false) return;
+      if (_vision.boardLocked) {
+        debugPrint('[RemoteControl] P4 6 秒无画面，自动切到 JPEG 图传');
+        _setVideoMode(false);
+      }
     });
     VideoPlayerController? controller;
     try {
       var relay = _relay;
       if (relay == null) {
-        relay = H264UdpRelay();
+        relay = H264UdpRelay(
+          initialIp: LocalDatabase().get(_p4IpKey),
+          onBoardIp: (ip) => LocalDatabase().set(_p4IpKey, ip),
+        );
         await relay.start();
         _relay = relay;
       }
       controller = VideoPlayerController.networkUrl(Uri.parse(relay.localUrl));
       await controller.initialize().timeout(const Duration(seconds: 10));
+      if (!mounted || !_useH264) {
+        await controller.dispose();
+        controller = null;
+        if (mounted) setState(() => _h264Loading = false);
+        return;
+      }
       // FVP 用 SPS 里的 25fps 生成时间戳（P4 现在也按 25fps 编码）。
       // 缓冲上限压到 120ms：实时图传宁可丢旧帧也不能攒延迟。
       controller.setBufferRange(min: 0, max: 120, drop: true);
       await controller.play();
-      if (!mounted) {
+      if (!mounted || !_useH264) {
         await controller.dispose();
+        controller = null;
+        if (mounted) setState(() => _h264Loading = false);
         return;
       }
+      _h264FallbackTimer?.cancel();
+      _h264FallbackTimer = null;
       setState(() {
         _h264 = controller;
         _h264Loading = false;
@@ -219,17 +249,27 @@ class _RemoteControlPageState extends ConsumerState<RemoteControlPage>
     } catch (e) {
       await controller?.dispose();
       if (!mounted) return;
+      _h264FallbackTimer?.cancel();
+      _h264FallbackTimer = null;
       setState(() {
         _h264Loading = false;
         _h264Error = 'H.264 连接失败：$e';
       });
+      // P4 无响应且视觉板在线：自动回退 JPEG，不卡在错误页
+      if (_useH264 && _vision.boardLocked) {
+        debugPrint('[RemoteControl] H.264 初始化失败，自动切到 JPEG 图传');
+        _setVideoMode(false);
+      }
     }
   }
 
   /// 重试：连中转一起重建（UDP 端口可能已被占用或飞控重启过）
   void _retryH264() {
+    _h264FallbackTimer?.cancel();
+    _h264FallbackTimer = null;
     final old = _h264;
     _h264 = null;
+    _h264Loading = false;
     old?.dispose();
     final relay = _relay;
     _relay = null;
@@ -241,13 +281,18 @@ class _RemoteControlPageState extends ConsumerState<RemoteControlPage>
 
   void _setVideoMode(bool h264) {
     if (_useH264 == h264) return;
+    _h264FallbackTimer?.cancel();
+    _h264FallbackTimer = null;
     setState(() => _useH264 = h264);
+    LocalDatabase().set(_videoModeKey, h264 ? 'h264' : 'jpeg');
     if (h264) {
+      // 切回 H.264：停掉 S3 推流让出 WiFi 带宽，只保留静默探活
+      _vision.stopStreaming();
       _initH264();
-    // 把当前画质档位同步进遥控 UDP 包（VQ:<fps>）
-    _vision.bindProfileSink(_udp.setVideoFps);
     } else {
       _h264?.pause();
+      // 切到 JPEG：S3 已锁定时立即 VSTART，否则继续扫描后自动开播
+      _vision.beginStreaming();
     }
     _syncH264RecogTimer();
   }
