@@ -198,8 +198,8 @@ class _GrowthRecordDetailPageState extends State<GrowthRecordDetailPage> {
           else
             ...record.problems.map(_buildProblemCard),
           const SizedBox(height: 16),
-          // 作业处方单（病虫害种类下方、AI建议上方）
-          _buildPrescriptionCard(record),
+          // 作业处方单按钮（病虫害种类下方、AI建议上方）
+          _buildPrescriptionButton(record),
           const SizedBox(height: 12),
           // AI处理建议（放最后，完整展示）
           _buildAiCard(record),
@@ -341,53 +341,24 @@ class _GrowthRecordDetailPageState extends State<GrowthRecordDetailPage> {
     );
   }
 
-  Widget _buildPrescriptionCard(GrowthRecord record) {
+  /// 生成/查看处方单按钮（保持单按钮，不额外占版面）
+  Widget _buildPrescriptionButton(GrowthRecord record) {
     final existing = PrescriptionStore.instance.mineForRecord(record.id);
-    return Container(
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: const Color(0xFFDDE7E0)),
-      ),
-      child: Row(
-        children: [
-          Container(
-            width: 40,
-            height: 40,
-            decoration: BoxDecoration(
-              color: AppColors.primary.withValues(alpha: 0.1),
-              borderRadius: BorderRadius.circular(10),
-            ),
-            child: const Icon(Icons.receipt_long_outlined,
-                color: AppColors.primary, size: 22),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text('作业处方单',
-                    style:
-                        TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
-                const SizedBox(height: 3),
-                Text(
-                  existing == null
-                      ? '结合田块、天气与病虫害生成飞防处方'
-                      : '${existing.id} · ${existing.dateText}',
-                  style:
-                      TextStyle(fontSize: 11, color: context.palette.textHint),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(width: 8),
-          ElevatedButton(
-            onPressed: () => _openPrescription(record),
-            child: Text(existing == null ? '生成处方单' : '查看处方单',
-                style: const TextStyle(fontSize: 12)),
-          ),
-        ],
+    return SizedBox(
+      width: double.infinity,
+      child: ElevatedButton.icon(
+        onPressed: () => _openPrescription(record),
+        icon: Icon(
+          existing == null
+              ? Icons.receipt_long_outlined
+              : Icons.description_outlined,
+          size: 18,
+        ),
+        label: Text(existing == null ? '生成处方单' : '查看处方单',
+            style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
+        style: ElevatedButton.styleFrom(
+          minimumSize: const Size(double.infinity, 46),
+        ),
       ),
     );
   }
