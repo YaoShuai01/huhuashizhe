@@ -1373,6 +1373,15 @@ class VersionInfoPage extends ConsumerWidget {
   List<Widget> _buildUpdateHistory() {
     final histories = [
       {
+        'version': 'v3.14.5',
+        'date': '2026-12-24',
+        'content': [
+          '飞手名册支持登记定位，农户选飞手可按距离或单价排序，点表头箭头切换升降序',
+          '登录令牌过期自动清除登录态并提示重新登录，不再出现“已登录却处处 401”',
+          '精简飞手列表的提示文字与排序按钮，排序统一走表头箭头',
+        ],
+      },
+      {
         'version': 'v3.14.4',
         'date': '2026-12-24',
         'content': [
