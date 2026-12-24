@@ -1373,6 +1373,14 @@ class VersionInfoPage extends ConsumerWidget {
   List<Widget> _buildUpdateHistory() {
     final histories = [
       {
+        'version': 'v3.14.6',
+        'date': '2026-12-24',
+        'content': [
+          '处方单入口改为单个全宽按钮，修复分享页空白布局',
+          '启动初始化加固：恢复登录态、本地数据异常时不再中断启动',
+        ],
+      },
+      {
         'version': 'v3.14.5',
         'date': '2026-12-24',
         'content': [

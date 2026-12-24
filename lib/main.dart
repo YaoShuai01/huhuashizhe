@@ -30,8 +30,13 @@ void main() async {
   // lowLatency: 1 只关 ffmpeg 缓冲、不设上限，播放器会无限攒帧 → 延时越积越高；
   // 2 才会限制缓冲时长并在落后时丢旧帧（实时流必需）
   fvp.registerWith(options: {'lowLatency': 2});
-  await LocalDatabase().init(); // 初始化本地数据持久化
-  AuthSession.instance.restore(); // 恢复上次登录的账号
+  // 启动初始化加固：本地数据或登录态异常时不阻断启动（v3.14.6 起）
+  try {
+    await LocalDatabase().init(); // 初始化本地数据持久化
+    AuthSession.instance.restore(); // 恢复上次登录的账号
+  } catch (e, stack) {
+    debugPrint('启动初始化失败（继续进入首页）：$e\n$stack');
+  }
   unawaited(VoiceService.instance.init()); // 语音播报预热（系统TTS，不阻塞启动）
   AiSuggestionWorker().start(); // 生长检测AI建议：启动离线补全监听
   // 模型热更新：联网后静默检查/下载新模型（不阻塞启动，可重入安全）
