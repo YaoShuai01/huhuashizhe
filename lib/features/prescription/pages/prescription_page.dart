@@ -36,6 +36,8 @@ class _PrescriptionPageState extends State<PrescriptionPage> {
 
   PrescriptionData get data => widget.data;
 
+  bool get _hasArea => data.area > 0;
+
   Future<void> _save() async {
     if (_saving) return;
     setState(() => _saving = true);
@@ -97,57 +99,77 @@ class _PrescriptionPageState extends State<PrescriptionPage> {
           ),
         ],
       ),
-      body: SingleChildScrollView(
-        padding: const EdgeInsets.all(10),
-        child: RepaintBoundary(
-          key: _boundaryKey,
-          child: Container(
-            width: double.infinity,
-            color: Colors.white,
-            padding: const EdgeInsets.fromLTRB(14, 16, 14, 14),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                _header(),
-                const SizedBox(height: 10),
-                const Divider(height: 1, color: Color(0xFFE2E4E2)),
-                const SizedBox(height: 10),
-                _section('一', '作业基本信息', 'BASIC INFORMATION'),
-                _basicInfo(),
-                _section('二', '药剂处方', 'MEDICATION'),
-                _medicineTable(),
-                const SizedBox(height: 8),
-                _wrapFacts([
-                  '亩施液量 ${_num(data.sprayVolume)} L/亩',
-                  '总药量 ${_num(data.totalVolume)} L',
-                  '计划喷施 ${data.plannedTimes} 次',
-                  '单次喷施 ${_num(data.singleVolume)} L',
-                  '安全间隔期 ${data.intervalDays} 天',
-                  '现混现用 ${data.mixWindow}',
-                ]),
-                _section('三', '飞行与喷洒参数', 'FLIGHT PARAMETERS'),
-                _flightGrid(),
-                _section('四', '气象与作业条件', 'WEATHER'),
-                _weatherRow(),
-                _section('五', '用量与时长核算依据', 'CALCULATION'),
-                _formula(),
-                _section('六', '安全作业须知', 'SAFETY NOTICE'),
-                _bullets(data.safetyNotes),
-                _section('七', '补充说明', 'NOTES'),
-                _bullets(data.additionalNotes),
-                const SizedBox(height: 14),
-                const Divider(height: 1, color: Color(0xFFE2E4E2)),
-                const SizedBox(height: 8),
-                Text(
-                  '本处方一式两份，农户与飞手各执一份 · 有效期 3 天（${data.dateText} 至 ${_plusDays(data.dateText, 3)}）\n'
-                  '依据《农药管理条例》开具 · 云植田哨智慧农业服务平台 · 服务热线 400-800-6721',
-                  style: const TextStyle(
-                      fontSize: 9, color: Color(0xFF8A8F8B), height: 1.6),
+      body: Stack(
+        children: [
+          InteractiveViewer(
+            constrained: false,
+            minScale: 1,
+            maxScale: 5,
+            boundaryMargin: const EdgeInsets.all(20),
+            child: SizedBox(
+              width: MediaQuery.sizeOf(context).width - 20,
+              child: Padding(
+                padding: const EdgeInsets.all(10),
+                child: RepaintBoundary(
+                  key: _boundaryKey,
+                  child: Container(
+                    width: double.infinity,
+                    color: Colors.white,
+                    padding: const EdgeInsets.fromLTRB(14, 16, 14, 14),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        _header(),
+                        const SizedBox(height: 10),
+                        const Divider(height: 1, color: Color(0xFFE2E4E2)),
+                        const SizedBox(height: 10),
+                        _section('一', '作业基本信息', 'BASIC INFORMATION'),
+                        _basicInfo(),
+                        _section('二', '药剂处方', 'MEDICATION'),
+                        _medicineTable(),
+                        const SizedBox(height: 8),
+                        _wrapFacts([
+                          '亩施液量 ${_num(data.sprayVolume)} L/亩',
+                          '总药量 ${_hasArea ? '${_num(data.totalVolume)} L' : '—'}',
+                          '计划喷施 ${data.plannedTimes} 次',
+                          '单次喷施 ${_hasArea ? '${_num(data.singleVolume)} L' : '—'}',
+                          '安全间隔期 ${data.intervalDays} 天',
+                          '现混现用 ${data.mixWindow}',
+                        ]),
+                        _section('三', '飞行与喷洒参数', 'FLIGHT PARAMETERS'),
+                        _flightGrid(),
+                        _section('四', '气象与作业条件', 'WEATHER'),
+                        _weatherRow(),
+                        _section('五', '用量与时长核算依据', 'CALCULATION'),
+                        _formula(),
+                        _section('六', '安全作业须知', 'SAFETY NOTICE'),
+                        _bullets(data.safetyNotes),
+                        _section('七', '补充说明', 'NOTES'),
+                        _bullets(data.additionalNotes),
+                      ],
+                    ),
+                  ),
                 ),
-              ],
+              ),
             ),
           ),
-        ),
+          Positioned(
+            right: 14,
+            bottom: 14,
+            child: IgnorePointer(
+              child: Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                decoration: BoxDecoration(
+                  color: Colors.black.withValues(alpha: 0.45),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: const Text('双指缩放 · 拖动查看',
+                    style: TextStyle(fontSize: 10, color: Colors.white)),
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -260,7 +282,11 @@ class _PrescriptionPageState extends State<PrescriptionPage> {
           ]),
           const Divider(height: 1, color: Color(0xFFE2E4E2)),
           Row(children: [
-            _infoCell('作业面积/详情', '${_num(data.area)} 亩 · ${data.areaNote}'),
+            _infoCell(
+                '作业面积/详情',
+                _hasArea
+                    ? '${_num(data.area)} 亩 · ${data.areaNote}'
+                    : '—'),
             _infoCell('种植年份', data.plantYear),
             _infoCell('防治对象', data.targets.join('、')),
           ]),
@@ -295,12 +321,15 @@ class _PrescriptionPageState extends State<PrescriptionPage> {
   // ==================== 二、药剂处方表 ====================
 
   Widget _medicineTable() {
-    const widths = [30.0, 156.0, 132.0, 42.0, 104.0, 66.0, 66.0, 122.0];
+    // 固定版式宽度后整体缩放到屏幕宽度，手机端无需左右滑动即可看全表
+    const widths = [26.0, 130.0, 110.0, 34.0, 92.0, 56.0, 56.0, 116.0];
     const headers = ['序号', '药剂名称', '有效成分及含量', '剂型', '农药登记证号', '亩用量', '总用量', '备注'];
 
-    return SingleChildScrollView(
-      scrollDirection: Axis.horizontal,
+    return FittedBox(
+      fit: BoxFit.fitWidth,
+      alignment: Alignment.topLeft,
       child: Container(
+        width: 620,
         decoration: BoxDecoration(
           border: Border.all(color: const Color(0xFFDDE4DF)),
         ),
@@ -331,7 +360,9 @@ class _PrescriptionPageState extends State<PrescriptionPage> {
                       widths[5],
                       center: true),
                   _tableCell(
-                      '${_num(data.meds[i].total)} ${data.meds[i].totalUnit}',
+                      _hasArea
+                          ? '${_num(data.meds[i].total)} ${data.meds[i].totalUnit}'
+                          : '—',
                       widths[6],
                       center: true),
                   _tableCell(data.meds[i].note, widths[7]),
@@ -371,8 +402,8 @@ class _PrescriptionPageState extends State<PrescriptionPage> {
       ['亩施液量', '${_num(data.sprayVolume)} L/亩'],
       ['有效幅宽', '${_num(data.sprayWidth)} m'],
       ['风场修正', data.windCorrection],
-      ['航点数量', '${data.waypoints} 个'],
-      ['预计作业时长', '${data.estimatedMinutes} 分钟'],
+      ['航点数量', _hasArea ? '${data.waypoints} 个' : '—'],
+      ['预计作业时长', _hasArea ? '${data.estimatedMinutes} 分钟' : '—'],
       ['航线模式', data.routeMode],
       ['作业编号', data.taskNo],
     ];
@@ -466,11 +497,12 @@ class _PrescriptionPageState extends State<PrescriptionPage> {
   // ==================== 五、核算 ====================
 
   Widget _formula() {
-    final text =
-        '总药量 = 亩施液量 ${_num(data.sprayVolume)} L/亩 × 作业面积 ${_num(data.area)} 亩 = ${_num(data.totalVolume)} L；'
-        '单次喷施 = 总药量 ÷ ${data.plannedTimes} 次 = ${_num(data.singleVolume)} L；'
-        '作业时长 ≈ 作业面积 ${_num(data.area)} × 667 ÷（飞行速度 ${_num(data.flightSpeed)} m/s × 有效幅宽 ${_num(data.sprayWidth)} m × 60）+ 转弯 2 分钟 ≈ ${data.estimatedMinutes} 分钟。'
-        '以上参数已结合${data.weatherZone}当前气象（${data.temp.toStringAsFixed(0)}℃、湿度 ${data.humidity}%、风速 ${data.windSpeed.toStringAsFixed(1)} m/s）修正。';
+    final text = _hasArea
+        ? '总药量 = 亩施液量 ${_num(data.sprayVolume)} L/亩 × 作业面积 ${_num(data.area)} 亩 = ${_num(data.totalVolume)} L；'
+            '单次喷施 = 总药量 ÷ ${data.plannedTimes} 次 = ${_num(data.singleVolume)} L；'
+            '作业时长 ≈ 作业面积 ${_num(data.area)} × 667 ÷（飞行速度 ${_num(data.flightSpeed)} m/s × 有效幅宽 ${_num(data.sprayWidth)} m × 60）+ 转弯 2 分钟 ≈ ${data.estimatedMinutes} 分钟。'
+            '以上参数已结合${data.weatherZone}当前气象（${data.temp.toStringAsFixed(0)}℃、湿度 ${data.humidity}%、风速 ${data.windSpeed.toStringAsFixed(1)} m/s）修正。'
+        : '本次记录未匹配到云种植中同作物的田块，暂不核算总药量与作业时长；表中亩用量与飞行参数仍可作为现场参考，建议先在云种植中圈地并种植对应作物后重新生成。';
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.all(8),
@@ -539,12 +571,5 @@ class _PrescriptionPageState extends State<PrescriptionPage> {
   static String _num(double v) {
     if (v == v.roundToDouble()) return v.toStringAsFixed(0);
     return v.toStringAsFixed(1);
-  }
-
-  static String _plusDays(String ymd, int days) {
-    final d = DateTime.tryParse(ymd);
-    if (d == null) return ymd;
-    final n = d.add(Duration(days: days));
-    return '${n.year}-${n.month.toString().padLeft(2, '0')}-${n.day.toString().padLeft(2, '0')}';
   }
 }

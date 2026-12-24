@@ -1,9 +1,12 @@
+import 'dart:io';
 import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:camera/camera.dart';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
+import 'package:image/image.dart' as img;
+import 'package:image_picker/image_picker.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:zxing2/qrcode.dart';
 
@@ -113,6 +116,16 @@ class _PrescriptionScanPageState extends State<PrescriptionScanPage> {
     });
   }
 
+  void _toast(String text) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(text),
+        duration: const Duration(seconds: 2),
+        behavior: SnackBarBehavior.floating,
+      ),
+    );
+  }
+
   Future<void> _toggleTorch() async {
     final controller = _controller;
     if (controller == null) return;
@@ -120,6 +133,37 @@ class _PrescriptionScanPageState extends State<PrescriptionScanPage> {
       await controller.setFlashMode(_torch ? FlashMode.off : FlashMode.torch);
       setState(() => _torch = !_torch);
     } catch (_) {}
+  }
+
+  /// 从手机相册选择图片并识别二维码
+  Future<void> _pickFromGallery() async {
+    if (_handling) return;
+    try {
+      final picked = await ImagePicker().pickImage(source: ImageSource.gallery);
+      if (picked == null) return;
+      _handling = true;
+      final text = await Isolate.run(() => _decodeQrFile(picked.path));
+      if (!mounted) return;
+      if (text == null || text.isEmpty) {
+        _toast('图片中未识别到处方单二维码，请选择清晰的照片');
+        setState(() => _handling = false);
+        return;
+      }
+      final data = PrescriptionData.tryParse(text);
+      if (data == null) {
+        _toast('识别到的二维码不是处方单');
+        setState(() => _handling = false);
+        return;
+      }
+      _controller?.stopImageStream();
+      _showResultSheet(data);
+    } catch (e) {
+      debugPrint('[PrescriptionScan] 相册识别失败: $e');
+      if (mounted) {
+        _toast('读取图片失败，请重试');
+        setState(() => _handling = false);
+      }
+    }
   }
 
   void _showResultSheet(PrescriptionData data) {
@@ -257,6 +301,26 @@ class _PrescriptionScanPageState extends State<PrescriptionScanPage> {
           Positioned(
             left: 0,
             right: 0,
+            bottom: 96,
+            child: Center(
+              child: OutlinedButton.icon(
+                onPressed: _pickFromGallery,
+                icon: const Icon(Icons.photo_library_outlined,
+                    size: 16, color: Colors.white),
+                label: const Text('从相册选择',
+                    style: TextStyle(color: Colors.white, fontSize: 12.5)),
+                style: OutlinedButton.styleFrom(
+                  minimumSize: const Size(132, 38),
+                  backgroundColor: Colors.black.withValues(alpha: 0.35),
+                  side: BorderSide(
+                      color: Colors.white.withValues(alpha: 0.7)),
+                ),
+              ),
+            ),
+          ),
+          Positioned(
+            left: 0,
+            right: 0,
             bottom: 40,
             child: Text(
               '将处方单右上角二维码放入框内\n识别后可直接查看并添加到我的处方单',
@@ -304,6 +368,35 @@ String? _decodeQrFrame(_QrFrame frame) {
     final bitmap = BinaryBitmap(HybridBinarizer(source));
     final result = QRCodeReader().decode(bitmap);
     return result.text;
+  } catch (_) {
+    return null;
+  }
+}
+
+/// 从相册图片中解码二维码（后台 isolate）
+String? _decodeQrFile(String path) {
+  try {
+    final bytes = File(path).readAsBytesSync();
+    var image = img.decodeImage(bytes);
+    if (image == null) return null;
+    image = img.bakeOrientation(image);
+    if (image.width > 1800) {
+      image = img.copyResize(image, width: 1800);
+    }
+    final pixels = Int32List(image.width * image.height);
+    var i = 0;
+    for (var y = 0; y < image.height; y++) {
+      for (var x = 0; x < image.width; x++) {
+        final p = image.getPixel(x, y);
+        pixels[i++] = (0xFF << 24) |
+            (p.r.toInt() << 16) |
+            (p.g.toInt() << 8) |
+            p.b.toInt();
+      }
+    }
+    final source = RGBLuminanceSource(image.width, image.height, pixels);
+    final bitmap = BinaryBitmap(HybridBinarizer(source));
+    return QRCodeReader().decode(bitmap).text;
   } catch (_) {
     return null;
   }
