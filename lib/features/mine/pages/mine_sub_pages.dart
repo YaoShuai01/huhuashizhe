@@ -1373,6 +1373,16 @@ class VersionInfoPage extends ConsumerWidget {
   List<Widget> _buildUpdateHistory() {
     final histories = [
       {
+        'version': 'v3.14.2',
+        'date': '2026-12-24',
+        'content': [
+          '预约订单改为服务端全网共享：农户下单后所有飞手都能看到并接单，状态实时同步',
+          '「我的」新增我的预约，可查看、修改、删除自己下的预约订单',
+          '账号昵称上限调整为 6 个字，登录与注册提示同步更新',
+          '断网时仍用本地缓存兜底，恢复网络后自动以服务端订单为准',
+        ],
+      },
+      {
         'version': 'v3.14.1',
         'date': '2026-12-23',
         'content': [
