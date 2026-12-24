@@ -1373,6 +1373,15 @@ class VersionInfoPage extends ConsumerWidget {
   List<Widget> _buildUpdateHistory() {
     final histories = [
       {
+        'version': 'v3.14.9',
+        'date': '2026-12-24',
+        'content': [
+          '处方单上的二维码支持点击放大查看，现场扫码更清楚',
+          '修复相册识别处方码失败：图片路径跨 isolate 传递、失败自动回退主线程',
+          '扫码识别开启 tryHarder，模糊或倾斜的照片识别率更高',
+        ],
+      },
+      {
         'version': 'v3.14.8',
         'date': '2026-12-24',
         'content': [
