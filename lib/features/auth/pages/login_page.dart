@@ -103,13 +103,13 @@ class _LoginPageState extends State<LoginPage> {
                   decoration: _decoration(
                     context,
                     label: '昵称',
-                    hint: '5-6 个字',
+                    hint: '最多 6 个字',
                     icon: Icons.person_outline,
                   ),
                   validator: (value) {
                     final text = (value ?? '').trim();
                     if (text.isEmpty) return '请输入昵称';
-                    if (text.runes.length < 5) return '昵称需为 5-6 个字';
+                    if (text.runes.length > 6) return '昵称最多 6 个字';
                     return null;
                   },
                 ),

@@ -120,6 +120,13 @@ class MinePage extends StatelessWidget {
             _buildAuthMenuItem(context),
             _buildMenuItem(
               context,
+              icon: Icons.event_note_outlined,
+              title: '我的预约',
+              subtitle: '查看、修改、删除飞防预约订单',
+              onTap: () => context.push('/mine/bookings'),
+            ),
+            _buildMenuItem(
+              context,
               icon: Icons.bluetooth_outlined,
               title: '设备连接',
               subtitle: '扫描并连接无人机 WiFi 热点',

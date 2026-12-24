@@ -119,3 +119,28 @@ CREATE TABLE IF NOT EXISTS reports (
   CONSTRAINT fk_reports_user FOREIGN KEY (user_id)
     REFERENCES users (id) ON DELETE CASCADE
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci COMMENT = '投诉记录';
+
+-- 飞防预约订单：所有农户下单、任何飞手可接，两端共享同一份数据
+CREATE TABLE IF NOT EXISTS booking_orders (
+  id           BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  user_id      INT UNSIGNED    NOT NULL COMMENT '下单农户',
+  crop         VARCHAR(50)     NOT NULL,
+  area         DECIMAL(10, 2)  NOT NULL COMMENT '作业面积（亩）',
+  unit_price   DECIMAL(10, 2)  NOT NULL COMMENT '按亩单价（元/亩）',
+  address      VARCHAR(200)    NOT NULL COMMENT '作业地点',
+  time_text    VARCHAR(60)     NOT NULL COMMENT '作业时间文案',
+  pilot_name   VARCHAR(50)     NOT NULL DEFAULT '平台派单',
+  contact_name VARCHAR(50)     NOT NULL,
+  phone        CHAR(11)        NOT NULL,
+  note         VARCHAR(200)    NOT NULL DEFAULT '',
+  accepted     TINYINT(1)      NOT NULL DEFAULT 0 COMMENT '是否已被飞手接单',
+  accepted_by  INT UNSIGNED             DEFAULT NULL COMMENT '接单飞手账号',
+  accepted_at  DATETIME                 DEFAULT NULL,
+  created_at   DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  KEY idx_booking_created (created_at DESC),
+  KEY idx_booking_user (user_id),
+  KEY idx_booking_accepted (accepted, created_at DESC),
+  CONSTRAINT fk_booking_user FOREIGN KEY (user_id)
+    REFERENCES users (id) ON DELETE CASCADE
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci COMMENT = '飞防预约订单';
