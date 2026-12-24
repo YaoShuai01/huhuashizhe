@@ -376,7 +376,12 @@ class _GrowthRecordDetailPageState extends State<GrowthRecordDetailPage> {
 
     final container = ProviderScope.containerOf(context, listen: false);
     final farm = container.read(cloudFarmProvider);
-    final plots = farm.state.plots.where((p) => p.cropId != null).toList();
+    // 田块作物必须与记录作物一致；无匹配时不关联田块
+    final problemText = record.problems.map((p) => p.zhName).join();
+    final wantCropId = problemText.contains('白菜') ? 'pakchoi' : null;
+    final plots = wantCropId == null
+        ? <CloudPlot>[]
+        : farm.state.plots.where((p) => p.cropId == wantCropId).toList();
     CloudPlot? plot;
     if (plots.length == 1) {
       plot = plots.first;
@@ -411,7 +416,7 @@ class _GrowthRecordDetailPageState extends State<GrowthRecordDetailPage> {
           children: [
             const Padding(
               padding: EdgeInsets.fromLTRB(16, 4, 16, 8),
-              child: Text('选择本次作业的田块',
+              child: Text('选择本次作业的田块（作物匹配）',
                   style:
                       TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
             ),

@@ -97,6 +97,7 @@ class PrescriptionData {
   final int humidity;
   final double windSpeed;
   final String windDir;
+  final int rainProb;
   final String flyVerdict;
 
   final String weatherZone;
@@ -139,6 +140,7 @@ class PrescriptionData {
     required this.humidity,
     required this.windSpeed,
     required this.windDir,
+    required this.rainProb,
     required this.flyVerdict,
     required this.weatherZone,
     required this.climateDesc,
@@ -187,11 +189,9 @@ class PrescriptionData {
         'hum': humidity,
         'wind': windSpeed,
         'wd': windDir,
+        'rain': rainProb,
         'verdict': flyVerdict,
         'zone': weatherZone,
-        'cl': climateDesc,
-        'safety': safetyNotes,
-        'notes': additionalNotes,
       };
 
   /// 二维码载荷：JSON 经 zlib 压缩 + base64，控制二维码体积
@@ -208,6 +208,13 @@ class PrescriptionData {
 
   factory PrescriptionData.fromJson(Map<String, dynamic> json) {
     final rawMeds = (json['med'] as List?) ?? const [];
+    final area = (json['area'] as num?)?.toDouble() ?? 0;
+    final interval = (json['int'] as num?)?.toInt() ?? 7;
+    final temp = (json['temp'] as num?)?.toDouble() ?? 0;
+    final rainProb = (json['rain'] as num?)?.toInt() ?? 0;
+    final zone = '${json['zone'] ?? ''}';
+    final legacySafety = List<String>.from(json['safety'] ?? const []);
+    final legacyNotes = List<String>.from(json['notes'] ?? const []);
     return PrescriptionData(
       id: '${json['id'] ?? ''}',
       taskNo: '${json['task'] ?? ''}',
@@ -215,11 +222,11 @@ class PrescriptionData {
           (json['ts'] as num?)?.toInt() ?? DateTime.now().millisecondsSinceEpoch),
       sender: '${json['from'] ?? '本机农户'}',
       contact: '${json['ct'] ?? '—'}',
-      plotName: '${json['plot'] ?? '未命名田块'}',
+      plotName: '${json['plot'] ?? ''}',
       plotLocation: '${json['loc'] ?? ''}',
       cropName: '${json['crop'] ?? '白菜'}',
       growthStage: '${json['stage'] ?? '生长中期'}',
-      area: (json['area'] as num?)?.toDouble() ?? 0,
+      area: area,
       areaNote: '${json['an'] ?? '单地块作业'}',
       plantYear: '${json['yr'] ?? ''}',
       targets: List<String>.from(json['tg'] ?? const []),
@@ -230,7 +237,7 @@ class PrescriptionData {
       sprayVolume: (json['sv'] as num?)?.toDouble() ?? 1.8,
       totalVolume: (json['tv'] as num?)?.toDouble() ?? 0,
       plannedTimes: (json['times'] as num?)?.toInt() ?? 2,
-      intervalDays: (json['int'] as num?)?.toInt() ?? 7,
+      intervalDays: interval,
       singleVolume: (json['single'] as num?)?.toDouble() ?? 0,
       mixWindow: '${json['mix'] ?? '4 小时内'}',
       flightHeight: (json['fh'] as num?)?.toDouble() ?? 2.5,
@@ -240,15 +247,22 @@ class PrescriptionData {
       estimatedMinutes: (json['min'] as num?)?.toInt() ?? 0,
       routeMode: '${json['route'] ?? '全自动航线'}',
       windCorrection: '${json['wc'] ?? '0'}',
-      temp: (json['temp'] as num?)?.toDouble() ?? 0,
+      temp: temp,
       humidity: (json['hum'] as num?)?.toInt() ?? 0,
       windSpeed: (json['wind'] as num?)?.toDouble() ?? 0,
       windDir: '${json['wd'] ?? '—'}',
+      rainProb: rainProb,
       flyVerdict: '${json['verdict'] ?? '需现场复核'}',
-      weatherZone: '${json['zone'] ?? ''}',
-      climateDesc: '${json['cl'] ?? ''}',
-      safetyNotes: List<String>.from(json['safety'] ?? const []),
-      additionalNotes: List<String>.from(json['notes'] ?? const []),
+      weatherZone: zone,
+      climateDesc: '${json['cl'] ?? PrescriptionBuilder.climateDescFor(zone)}',
+      safetyNotes: legacySafety.isNotEmpty
+          ? legacySafety
+          : PrescriptionBuilder.safetyNotesFor(
+              safeInterval: interval, temp: temp, rainProb: rainProb),
+      additionalNotes: legacyNotes.isNotEmpty
+          ? legacyNotes
+          : PrescriptionBuilder.additionalNotesFor(
+              safeInterval: interval, zoneName: zone),
       recordId: json['rid']?.toString(),
     );
   }
@@ -353,7 +367,7 @@ class PrescriptionBuilder {
     final cropId = plot?.cropId;
     final crop = cropId == null ? null : CloudSeed.crops[cropId];
 
-    final area = (plot?.area ?? 5).toDouble();
+    final area = (plot?.area ?? 0).toDouble();
     final sprayVolume = _sprayVolumeFor(cropId);
     final plannedTimes = 2;
     final interval = _intervalFor(record);
@@ -406,29 +420,15 @@ class PrescriptionBuilder {
 
     final flyVerdict = _flyVerdict(wind, temp, rainProb);
 
-    final safety = <String>[
-      '风速持续大于 3 m/s，或降水、露水未干时禁止起飞作业。',
-      '地块周边 50 m 内如有蜂场、鱼塘、水源地，须提前告知并留出隔离带。',
-      '施药后 24 小时内在田块边界设置警示标识，禁止人畜进入。',
-      '作业前检查喷头雾化、管路密封与空载试喷，确认流量与雾化正常。',
-      '操作人员佩戴防护用品，作业结束后及时清洗，空药瓶集中回收。',
-      '安全间隔期 $safeInterval 天，采收前须严格执行；本处方仅限本次作业，改期或换药需重新开具。',
-    ];
-    if (temp > 30) {
-      safety.add('气温偏高，建议 09:00 前或 16:00 后作业，避免药液蒸发与药害。');
-    }
-    if (rainProb >= 60) {
-      safety.add('未来 24 小时降雨概率 $rainProb%，建议推迟施药；施药后 4 小时内遇雨需补喷。');
-    }
-
-    final notes = <String>[
-      '安全间隔期：采收前 $safeInterval 天停止使用本处方药剂，施药后 24 小时内禁止人畜进入地块。',
-      '配药顺序：先加水至药箱 1/2，加入助剂，再加入主药剂，边加边搅拌；现混现用不超过 4 小时。',
-      '建议与不同作用机理药剂轮换使用，避免抗性；雨季可加施保护性杀菌剂。',
-      '作业后 6 小时内遇中雨以上降雨，雨停后按 70% 用量补喷一次。',
-      '药剂登记证号与亩用量为参考值，购药时请以农药标签登记的作物与剂量为准。',
-      '当前属${zone.name}，${climate.zone}，${climate.pattern}；${climate.desc}',
-    ];
+    final safety = safetyNotesFor(
+      safeInterval: safeInterval,
+      temp: temp.toDouble(),
+      rainProb: rainProb.toInt(),
+    );
+    final notes = additionalNotesFor(
+      safeInterval: safeInterval,
+      zoneName: zone.name,
+    );
 
     final seq = (now.millisecondsSinceEpoch % 900) + 100;
     final date = _ymd(now);
@@ -443,17 +443,17 @@ class PrescriptionBuilder {
           ? LocalDatabase().get('user_nickname')!.trim()
           : '本机农户',
       contact: LocalDatabase().get('user_phone') ?? '—',
-      plotName: plot?.name ?? '${record.locationName} 地块',
+      plotName: plot?.name ?? '',
       plotLocation: (record.locationName.isNotEmpty
               ? record.locationName
               : cloud.location.name)
           .trim(),
-      cropName: crop?.name ?? '白菜',
+      cropName: crop?.name ?? _cropNameFromRecord(record),
       growthStage: growth?.stage.name ?? '生长中期',
       area: area,
-      areaNote: plot?.polygon.isNotEmpty == true
-          ? '单地块作业'
-          : '按记录面积估算',
+      areaNote: plot == null
+          ? '未关联田块'
+          : (plot.polygon.isNotEmpty ? '单地块作业' : '按记录面积估算'),
       plantYear: '${plot?.plantedAt?.year ?? now.year} 年',
       targets: targets,
       meds: meds,
@@ -474,6 +474,7 @@ class PrescriptionBuilder {
       humidity: humidity.toInt(),
       windSpeed: windSpeed,
       windDir: windDir,
+      rainProb: rainProb.toInt(),
       flyVerdict: flyVerdict,
       weatherZone: zone.name,
       climateDesc:
@@ -486,6 +487,64 @@ class PrescriptionBuilder {
 
   static String _ymd(DateTime d) =>
       '${d.year}${d.month.toString().padLeft(2, '0')}${d.day.toString().padLeft(2, '0')}';
+
+  /// 安全作业须知（二维码不携带，扫码端按参数重新生成）
+  static List<String> safetyNotesFor({
+    required int safeInterval,
+    required double temp,
+    required int rainProb,
+  }) {
+    final safety = <String>[
+      '风速持续大于 3 m/s，或降水、露水未干时禁止起飞作业。',
+      '地块周边 50 m 内如有蜂场、鱼塘、水源地，须提前告知并留出隔离带。',
+      '施药后 24 小时内在田块边界设置警示标识，禁止人畜进入。',
+      '作业前检查喷头雾化、管路密封与空载试喷，确认流量与雾化正常。',
+      '操作人员佩戴防护用品，作业结束后及时清洗，空药瓶集中回收。',
+      '安全间隔期 $safeInterval 天，采收前须严格执行；本处方仅限本次作业，改期或换药需重新开具。',
+    ];
+    if (temp > 30) {
+      safety.add('气温偏高，建议 09:00 前或 16:00 后作业，避免药液蒸发与药害。');
+    }
+    if (rainProb >= 60) {
+      safety.add('未来 24 小时降雨概率 $rainProb%，建议推迟施药；施药后 4 小时内遇雨需补喷。');
+    }
+    return safety;
+  }
+
+  /// 补充说明（二维码不携带，扫码端按参数重新生成）
+  static List<String> additionalNotesFor({
+    required int safeInterval,
+    required String zoneName,
+  }) {
+    final notes = <String>[
+      '安全间隔期：采收前 $safeInterval 天停止使用本处方药剂，施药后 24 小时内禁止人畜进入地块。',
+      '配药顺序：先加水至药箱 1/2，加入助剂，再加入主药剂，边加边搅拌；现混现用不超过 4 小时。',
+      '建议与不同作用机理药剂轮换使用，避免抗性；雨季可加施保护性杀菌剂。',
+      '作业后 6 小时内遇中雨以上降雨，雨停后按 70% 用量补喷一次。',
+      '药剂登记证号与亩用量为参考值，购药时请以农药标签登记的作物与剂量为准。',
+    ];
+    final desc = climateDescFor(zoneName);
+    if (desc.isNotEmpty) notes.add('当前属$zoneName，$desc');
+    return notes;
+  }
+
+  /// 由气候区名称还原气候说明
+  static String climateDescFor(String zoneName) {
+    for (final zone in CloudSeed.zones) {
+      if (zone.name == zoneName) {
+        final c = zone.climate;
+        return '${c.zone} · ${c.pattern}；年均温 ${c.annualTemp}℃，年降水 ${c.rainfall} mm，无霜期 ${c.frostFree} 天';
+      }
+    }
+    return '';
+  }
+
+  /// 记录本身不带作物字段，按识别病名推断（当前模型为白菜四分类）
+  static String _cropNameFromRecord(GrowthRecord record) {
+    final text = record.problems.map((p) => p.zhName).join();
+    if (text.contains('白菜')) return '白菜';
+    return '未识别作物';
+  }
 
   static String _windDirText(double degrees) {
     const dirs = ['北风', '东北风', '东风', '东南风', '南风', '西南风', '西风', '西北风'];
