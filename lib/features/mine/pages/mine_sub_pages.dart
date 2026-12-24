@@ -1373,6 +1373,16 @@ class VersionInfoPage extends ConsumerWidget {
   List<Widget> _buildUpdateHistory() {
     final histories = [
       {
+        'version': 'v3.14.7',
+        'date': '2026-12-24',
+        'content': [
+          '处方单扫码支持从相册选图识别，后台解码不卡界面',
+          '生成处方只匹配同作物田块，无匹配时不关联、面积与总药量显示「—」',
+          '处方单改为全屏查看，可双指缩放拖动，药剂表格整表缩放',
+          '二维码不再写入安全须知与补充说明，扫码端按参数重建，码更稀疏好扫',
+        ],
+      },
+      {
         'version': 'v3.14.6',
         'date': '2026-12-24',
         'content': [
