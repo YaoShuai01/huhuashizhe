@@ -114,6 +114,33 @@ class DroneUdpService {
     }
   }
 
+  /// 立即把当前状态发一包（不等 20ms 定时器，退出/上锁等关键动作必须用）
+  void flush() {
+    if (_socket == null) return;
+    _sendCommand();
+    _lastSendTime = DateTime.now().millisecondsSinceEpoch;
+    _dirty = false;
+  }
+
+  /// 悬停保持：解锁、姿态回中、油门置定高中位（ALTHOLD 下 1500us = 0 爬升率）、关喷
+  void enterHover() {
+    _armed = true;
+    _pitch = 0;
+    _roll = 0;
+    _yaw = 0;
+    _throttle = 50;
+    _spray = 0;
+    _dirty = true;
+    flush();
+  }
+
+  /// 定高模式缓降：油门 25% ≈ -1 m/s 下降
+  void descend() {
+    _throttle = 25;
+    _dirty = true;
+    flush();
+  }
+
   /// 发送一次性指令（一键起降等）
   void _sendOneShot(String cmd) {
     if (_socket == null) return;
@@ -262,6 +289,17 @@ class DroneUdpService {
   Future<bool> clearTrim() async {
     final r = await _httpGet('/api/trimclear');
     return r != null && r['ok'] == 1;
+  }
+
+  /// 停止发送并关闭 socket；notifier 保留，可再次 init 复用
+  void stop() {
+    _sendTimer?.cancel();
+    _sendTimer = null;
+    _socket?.close();
+    _socket = null;
+    _dirty = false;
+    statusNotifier.value = DroneStatus.disconnected;
+    debugNotifier.value = '已断开';
   }
 
   /// 释放资源
