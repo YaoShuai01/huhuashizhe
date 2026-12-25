@@ -157,6 +157,11 @@ class _PrescriptionPageState extends State<PrescriptionPage> {
           if (widget.onRegenerate != null)
             TextButton.icon(
               onPressed: _regenerating ? null : _regenerate,
+              // 主题前景色：浅色模式为白、深色模式为浅灰，避免按钮与 AppBar 同色隐形
+              style: TextButton.styleFrom(
+                foregroundColor: Theme.of(context).appBarTheme.foregroundColor ??
+                    Colors.white,
+              ),
               icon: _regenerating
                   ? const SizedBox(
                       width: 13,
@@ -168,6 +173,10 @@ class _PrescriptionPageState extends State<PrescriptionPage> {
             ),
           TextButton.icon(
             onPressed: _saving ? null : _save,
+            style: TextButton.styleFrom(
+              foregroundColor: Theme.of(context).appBarTheme.foregroundColor ??
+                  Colors.white,
+            ),
             icon: _saving
                 ? const SizedBox(
                     width: 13,
@@ -307,7 +316,8 @@ class _PrescriptionPageState extends State<PrescriptionPage> {
                 child: QrImageView(
                   data: data.toQrPayload(),
                   size: 108,
-                  padding: EdgeInsets.zero,
+                  // 留白即二维码静区，缺少静区时相机很难定位三个定位角
+                  padding: const EdgeInsets.all(6),
                   backgroundColor: Colors.white,
                   errorCorrectionLevel: QrErrorCorrectLevel.L,
                 ),

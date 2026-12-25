@@ -185,15 +185,18 @@ class PrescriptionData {
       };
 
   /// 二维码载荷：紧凑二进制编码 + base64（比 JSON 体积小 60% 以上）
+  ///
+  /// 文本字段在写入前截断，把载荷压在 version 9/10（≤271 字节）以内，
+  /// 避免地址过长把二维码顶到更高版本、模块变密而扫不出来。
   String toQrPayload() {
     final w = _RxBinWriter();
     w.u8(2);
     w.str(id);
     w.u32(createdAt.millisecondsSinceEpoch ~/ 1000);
-    w.str(sender);
-    w.str(contact);
-    w.str(plotName);
-    w.str(plotLocation);
+    w.str(_clip(sender, 12));
+    w.str(_clip(contact, 16));
+    w.str(_clip(plotName, 20));
+    w.str(_clip(plotLocation, 24));
 
     // 作物与生育期用本地索引表示
     var cropId = '';
@@ -220,7 +223,10 @@ class PrescriptionData {
     }
     w.u8(meds.length.clamp(0, 255));
     for (final m in meds) {
-      w.u8(RxRecipeBook.indexOf(m.name));
+      final idx = RxRecipeBook.indexOf(m.name);
+      w.u8(idx);
+      // 规则库里没有的药剂：索引 255 + 名称，扫码端不会静默丢掉这一行
+      if (idx == 255) w.str(_clip(m.name, 60));
     }
     w.u8((sprayVolume * 10).round().clamp(0, 255));
     w.u8((flightHeight * 10).round().clamp(0, 255));
@@ -237,6 +243,9 @@ class PrescriptionData {
     if (zoneIdx < 0) w.str(weatherZone);
     return 'RXB2:${base64UrlEncode(w.take()).replaceAll('=', '')}';
   }
+
+  static String _clip(String s, int max) =>
+      s.length <= max ? s : s.substring(0, max);
 
   int _stageIndexOf(String cropId) {
     final stages = CloudSeed.crops[cropId]?.stages ?? const [];
@@ -384,8 +393,26 @@ class PrescriptionData {
     final medCount = r.u8();
     final meds = <RxMedicine>[];
     for (var i = 0; i < medCount; i++) {
-      final med = RxRecipeBook.at(r.u8(), area);
-      if (med != null) meds.add(med);
+      final idx = r.u8();
+      if (idx == 255) {
+        final name = r.str();
+        if (name.isEmpty) continue;
+        meds.add(RxRecipeBook.byName(name, area) ??
+            RxMedicine(
+              name: name,
+              ingredient: '—',
+              form: '—',
+              regNo: '—',
+              dosePerMu: 0,
+              doseUnit: 'ml',
+              total: 0,
+              totalUnit: 'ml',
+              note: '',
+            ));
+      } else {
+        final med = RxRecipeBook.at(idx, area);
+        if (med != null) meds.add(med);
+      }
     }
     final sv = r.u8() / 10;
     final fh = r.u8() / 10;
