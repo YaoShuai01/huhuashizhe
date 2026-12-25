@@ -1,5 +1,6 @@
 import 'dart:io';
 import 'dart:isolate';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:camera/camera.dart';
@@ -34,6 +35,8 @@ class _PrescriptionScanPageState extends State<PrescriptionScanPage> {
   bool _decoding = false;
   String? _error;
   DateTime _lastDecode = DateTime.fromMillisecondsSinceEpoch(0);
+  int _attempt = 0;
+  bool _warnedWrongCode = false;
 
   @override
   void initState() {
@@ -66,19 +69,51 @@ class _PrescriptionScanPageState extends State<PrescriptionScanPage> {
       }
       final back =
           cameras.where((c) => c.lensDirection == CameraLensDirection.back);
-      final controller = CameraController(
-        back.isNotEmpty ? back.first : cameras.first,
+      final desc = back.isNotEmpty ? back.first : cameras.first;
+      // 优先 1080p：二维码在画面里占的像素更多，小二维码也能解出来
+      CameraController? controller;
+      for (final preset in const [
+        ResolutionPreset.veryHigh,
         ResolutionPreset.high,
-        imageFormatGroup: ImageFormatGroup.yuv420,
-        enableAudio: false,
-      );
-      await controller.initialize();
-      if (!mounted) return;
+      ]) {
+        final candidate = CameraController(
+          desc,
+          preset,
+          imageFormatGroup: ImageFormatGroup.yuv420,
+          enableAudio: false,
+        );
+        try {
+          await candidate.initialize();
+          controller = candidate;
+          break;
+        } catch (e) {
+          debugPrint('[PrescriptionScan] $preset 启动失败: $e');
+          await candidate.dispose();
+        }
+      }
+      if (controller == null) {
+        if (mounted) {
+          setState(() {
+            _initializing = false;
+            _error = '摄像头启动失败，请重试';
+          });
+        }
+        return;
+      }
+      if (!mounted) {
+        await controller.dispose();
+        return;
+      }
       setState(() {
         _controller = controller;
         _initializing = false;
       });
-      await controller.startImageStream(_onFrame);
+      try {
+        await controller.startImageStream(_onFrame);
+      } catch (e) {
+        debugPrint('[PrescriptionScan] 图像流启动失败: $e');
+        if (mounted) setState(() => _error = '相机预览启动失败，请重试');
+      }
     } catch (e) {
       debugPrint('[PrescriptionScan] 摄像头启动失败: $e');
       if (mounted) {
@@ -93,25 +128,31 @@ class _PrescriptionScanPageState extends State<PrescriptionScanPage> {
   void _onFrame(CameraImage image) {
     if (_handling || _decoding) return;
     final now = DateTime.now();
-    if (now.difference(_lastDecode).inMilliseconds < 350) return;
+    if (now.difference(_lastDecode).inMilliseconds < 300) return;
     _lastDecode = now;
     if (image.planes.isEmpty) return;
+
+    // 每 4 帧里 3 帧只解取景框附近区域（更快、更稳），第 4 帧解整幅兜底
+    final fullFrame = _attempt++ % 4 == 0;
+    final job = _extractGray(image, fullFrame: fullFrame);
+    if (job == null) return;
+
     _decoding = true;
-    final job = _QrFrame(
-      y: Uint8List.fromList(image.planes[0].bytes),
-      width: image.width,
-      height: image.height,
-      rowStride: image.planes[0].bytesPerRow,
-    );
     Isolate.run(() => _decodeQrFrame(job)).then((text) {
       _decoding = false;
       if (!mounted || text == null || text.isEmpty || _handling) return;
       final data = PrescriptionData.tryParse(text);
-      if (data == null) return;
+      if (data == null) {
+        if (!_warnedWrongCode) {
+          _warnedWrongCode = true;
+          _toast('识别到二维码，但不是处方单');
+        }
+        return;
+      }
       _handling = true;
       _controller?.stopImageStream();
       _showResultSheet(data);
-    }).catchError((e) {
+    }).catchError((Object e) {
       _decoding = false;
     });
   }
@@ -332,7 +373,7 @@ class _PrescriptionScanPageState extends State<PrescriptionScanPage> {
             right: 0,
             bottom: 40,
             child: Text(
-              '将处方单右上角二维码放入框内\n识别后可直接查看并添加到我的处方单',
+              '把二维码放进框内，尽量靠近让四角占满取景框\n识别不到时，请点开对方处方单右上角二维码放大再扫',
               textAlign: TextAlign.center,
               style: TextStyle(
                   fontSize: 12,
@@ -346,32 +387,76 @@ class _PrescriptionScanPageState extends State<PrescriptionScanPage> {
   }
 }
 
-/// 相机帧数据（仅保留解码需要的亮度平面）
+/// 相机帧中的灰度数据（已按取景区域裁剪，行紧密排列）
 class _QrFrame {
-  final Uint8List y;
+  final Uint8List gray;
   final int width;
   final int height;
-  final int rowStride;
 
-  const _QrFrame({
-    required this.y,
-    required this.width,
-    required this.height,
-    required this.rowStride,
-  });
+  const _QrFrame(this.gray, this.width, this.height);
+}
+
+/// 从相机帧提取灰度；[fullFrame] 为 false 时只取画面中心 72% 区域
+_QrFrame? _extractGray(CameraImage image, {required bool fullFrame}) {
+  final w = image.width;
+  final h = image.height;
+  if (w <= 0 || h <= 0) return null;
+
+  var cw = w;
+  var ch = h;
+  var x0 = 0;
+  var y0 = 0;
+  if (!fullFrame) {
+    final side = math.max(1, (math.min(w, h) * 0.72).round());
+    cw = side;
+    ch = side;
+    x0 = (w - side) ~/ 2;
+    y0 = (h - side) ~/ 2;
+  }
+
+  final plane = image.planes.first;
+  final stride = plane.bytesPerRow;
+  final bytes = plane.bytes;
+
+  // 多数安卓机为 yuv420：plane0 即亮度分量，直接按行搬运
+  if (image.format.group != ImageFormatGroup.bgra8888) {
+    if (stride < x0 + cw) return null;
+    final out = Uint8List(cw * ch);
+    var o = 0;
+    for (var y = 0; y < ch; y++) {
+      final start = (y0 + y) * stride + x0;
+      if (start + cw > bytes.length) return null;
+      out.setRange(o, o + cw, bytes, start);
+      o += cw;
+    }
+    return _QrFrame(out, cw, ch);
+  }
+
+  // 兜底：BGRA 帧按加权公式转灰度
+  if (stride < (x0 + cw) * 4) return null;
+  final out = Uint8List(cw * ch);
+  var o = 0;
+  for (var y = 0; y < ch; y++) {
+    var p = (y0 + y) * stride + x0 * 4;
+    if (p + cw * 4 > bytes.length) return null;
+    for (var x = 0; x < cw; x++) {
+      final b = bytes[p];
+      final g = bytes[p + 1];
+      final r = bytes[p + 2];
+      out[o++] = (77 * r + 150 * g + 29 * b) >> 8;
+      p += 4;
+    }
+  }
+  return _QrFrame(out, cw, ch);
 }
 
 /// 在后台 isolate 中解码二维码
 String? _decodeQrFrame(_QrFrame frame) {
   try {
-    final pixels = Int32List(frame.width * frame.height);
-    for (var y = 0; y < frame.height; y++) {
-      final row = y * frame.rowStride;
-      final offset = y * frame.width;
-      for (var x = 0; x < frame.width; x++) {
-        final v = frame.y[row + x];
-        pixels[offset + x] = 0xFF000000 | (v << 16) | (v << 8) | v;
-      }
+    final pixels = Int32List(frame.gray.length);
+    for (var i = 0; i < frame.gray.length; i++) {
+      final v = frame.gray[i];
+      pixels[i] = 0xFF000000 | (v << 16) | (v << 8) | v;
     }
     final source = RGBLuminanceSource(frame.width, frame.height, pixels);
     final bitmap = BinaryBitmap(HybridBinarizer(source));
@@ -391,7 +476,9 @@ String? _decodeQrFile(String path) {
     if (image == null) return null;
     image = img.bakeOrientation(image);
     if (image.width > 1800) {
-      image = img.copyResize(image, width: 1800);
+      // 最近邻缩放会把二维码模块边缘放大成锯齿，改用平均插值保留边缘层次
+      image = img.copyResize(image,
+          width: 1800, interpolation: img.Interpolation.average);
     }
     final pixels = Int32List(image.width * image.height);
     var i = 0;
