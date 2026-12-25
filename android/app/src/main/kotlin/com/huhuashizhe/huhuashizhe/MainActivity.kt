@@ -55,6 +55,7 @@ class MainActivity : FlutterActivity() {
     private val BLUETOOTH_EVENT_CHANNEL = "com.huhuashizhe/bluetooth_events"
     private val WIFI_CHANNEL = "com.huhuashizhe/wifi"
     private val WIFI_EVENT_CHANNEL = "com.huhuashizhe/wifi_events"
+    private val HOVER_CHANNEL = "com.huhuashizhe/hover_service"
     private val GNSS_EVENT_CHANNEL = "com.huhuashizhe/gnss_events"
     private val COMPASS_EVENT_CHANNEL = "com.huhuashizhe/compass_events"
     private val VOICE_CHANNEL = "com.huhuashizhe/voice_input"
@@ -178,6 +179,21 @@ class MainActivity : FlutterActivity() {
                 "acquireWifiLock" -> result.success(acquireWifiLock())
                 "releaseWifiLock" -> {
                     releaseWifiLock()
+                    result.success(true)
+                }
+                else -> result.notImplemented()
+            }
+        }
+
+        // 悬停保活前台服务通道（退出遥控页后维持 UDP 悬停包发送）
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, HOVER_CHANNEL).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "start" -> {
+                    HoverService.start(this)
+                    result.success(true)
+                }
+                "stop" -> {
+                    HoverService.stop(this)
                     result.success(true)
                 }
                 else -> result.notImplemented()

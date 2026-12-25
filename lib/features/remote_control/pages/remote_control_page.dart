@@ -17,6 +17,7 @@ import '../../../core/theme/app_theme.dart';
 import '../../../data/local_database.dart';
 import '../../../providers/weather_provider.dart';
 import '../../../services/ai_suggestion_worker.dart';
+import '../../../services/drone_link.dart';
 import '../../../services/drone_udp_service.dart';
 import '../../../services/growth_record_store.dart';
 import '../../../services/h264_udp_relay.dart';
@@ -41,7 +42,9 @@ class RemoteControlPage extends ConsumerStatefulWidget {
 
 class _RemoteControlPageState extends ConsumerState<RemoteControlPage>
     with WidgetsBindingObserver {
-  final DroneUdpService _udp = DroneUdpService();
+  final DroneUdpService _udp = DroneLink.instance.udp;
+  // PopScope 放行标志：确认退出后置 true 再 pop
+  bool _allowExitPop = false;
   final VisionStreamService _vision = VisionStreamService();
   static const _galleryChannel = MethodChannel('com.huhuashizhe/gallery');
   Uint8List? _lastPhoto;
@@ -139,7 +142,7 @@ class _RemoteControlPageState extends ConsumerState<RemoteControlPage>
     SystemChrome.setPreferredOrientations(DeviceOrientation.values);
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     _gnssSub?.cancel();
-    _udp.dispose();
+    // UDP 链路是 App 级单例，不在这里销毁（可能正处于悬停保持）
     _vision.photoNotifier.removeListener(_onPhoto);
     _vision.frameNotifier.removeListener(_onVisionFrame);
     _vision.dispose();
@@ -1020,8 +1023,11 @@ class _RemoteControlPageState extends ConsumerState<RemoteControlPage>
 
   Future<void> _initUdp() async {
     try {
-      await _udp.init();
-      _udp.startSending();
+      await DroneLink.instance.ensureStarted();
+      // 从首页"返回遥控"重新接管：停掉后台悬停服务，同步油门滑杆位置
+      await DroneLink.instance.resumeControl();
+      _throttleValue = _udp.throttle.clamp(0, 100).toInt();
+      if (mounted) setState(() {});
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -1346,7 +1352,9 @@ class _RemoteControlPageState extends ConsumerState<RemoteControlPage>
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('退出遥控器'),
-        content: const Text('退出后飞行器将自动上锁，确定退出吗？'),
+        content: Text(_udp.armed
+            ? '退出后无人机将自动保持悬停（定高 + 水平自稳，可能随风漂移）。可在首页查看状态并缓降或上锁。确定退出吗？'
+            : '当前未解锁，退出后将停止遥控并断开连接。确定退出吗？'),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx),
@@ -1355,10 +1363,7 @@ class _RemoteControlPageState extends ConsumerState<RemoteControlPage>
           TextButton(
             onPressed: () {
               Navigator.pop(ctx);
-              _udp.setArmed(false);
-              // 退出前把本次识别采集的数据同步到病虫害记录模块
-              _syncSessionOnExit();
-              Navigator.of(context).pop();
+              unawaited(_exitRemoteControl());
             },
             style: TextButton.styleFrom(foregroundColor: AppColors.error),
             child: const Text('退出'),
@@ -1366,6 +1371,26 @@ class _RemoteControlPageState extends ConsumerState<RemoteControlPage>
         ],
       ),
     );
+  }
+
+  /// 真正执行退出：飞行中（已解锁）进入悬停保持；未解锁则发 ARM:0 后断开
+  Future<void> _exitRemoteControl() async {
+    try {
+      if (_udp.armed) {
+        await DroneLink.instance.enterHover();
+      } else {
+        await DroneLink.instance.disarmAndShutdown();
+      }
+    } catch (e) {
+      debugPrint('[RemoteControl] 退出连接处理失败: $e');
+    }
+    // 退出前把本次识别采集的数据同步到病虫害记录模块
+    _syncSessionOnExit();
+    _allowExitPop = true;
+    if (!mounted) return;
+    setState(() {});
+    await WidgetsBinding.instance.endOfFrame;
+    if (mounted) Navigator.of(context).pop();
   }
 
   /// 喷洒力度选择 (6挡, 底部弹出列表)
@@ -1464,7 +1489,13 @@ class _RemoteControlPageState extends ConsumerState<RemoteControlPage>
     final screenSize = MediaQuery.of(context).size;
     final joystickSize = (screenSize.height * 0.55).clamp(100.0, 160.0);
 
-    return Scaffold(
+    return PopScope(
+      canPop: _allowExitPop,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) return;
+        _showExitConfirm();
+      },
+      child: Scaffold(
       backgroundColor: Colors.black,
       body: SafeArea(
         child: Stack(
@@ -1552,6 +1583,7 @@ class _RemoteControlPageState extends ConsumerState<RemoteControlPage>
             ),
           ],
         ),
+      ),
       ),
     );
   }
