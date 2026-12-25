@@ -208,7 +208,7 @@ class _RemoteControlPageState extends ConsumerState<RemoteControlPage>
       if (_h264?.value.isInitialized ?? false) return;
       if (_vision.boardLocked) {
         debugPrint('[RemoteControl] P4 6 秒无画面，自动切到 JPEG 图传');
-        _setVideoMode(false);
+        _setVideoMode(false, persist: false);
       }
     });
     VideoPlayerController? controller;
@@ -258,7 +258,7 @@ class _RemoteControlPageState extends ConsumerState<RemoteControlPage>
       // P4 无响应且视觉板在线：自动回退 JPEG，不卡在错误页
       if (_useH264 && _vision.boardLocked) {
         debugPrint('[RemoteControl] H.264 初始化失败，自动切到 JPEG 图传');
-        _setVideoMode(false);
+        _setVideoMode(false, persist: false);
       }
     }
   }
@@ -279,12 +279,14 @@ class _RemoteControlPageState extends ConsumerState<RemoteControlPage>
     _vision.bindProfileSink(_udp.setVideoFps);
   }
 
-  void _setVideoMode(bool h264) {
+  void _setVideoMode(bool h264, {bool persist = true}) {
     if (_useH264 == h264) return;
     _h264FallbackTimer?.cancel();
     _h264FallbackTimer = null;
     setState(() => _useH264 = h264);
-    LocalDatabase().set(_videoModeKey, h264 ? 'h264' : 'jpeg');
+    // 自动回退不写盘：否则一次 P4 未就绪就把下次启动默认切成 JPEG，
+    // 导致明明 P4 正常却一直去搜 S3 视觉板。
+    if (persist) LocalDatabase().set(_videoModeKey, h264 ? 'h264' : 'jpeg');
     if (h264) {
       // 切回 H.264：停掉 S3 推流让出 WiFi 带宽，只保留静默探活
       _vision.stopStreaming();
