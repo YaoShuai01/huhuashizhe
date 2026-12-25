@@ -5,6 +5,7 @@ import '../../../core/layout/tablet_layout.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../providers/weather_provider.dart';
 import '../../../providers/device_provider.dart';
+import '../../../services/drone_link.dart';
 import '../../../services/wifi_service.dart';
 import '../../../services/weather_service.dart';
 import '../../cloud_farming/services/cloud_farm_controller.dart';
@@ -49,6 +50,7 @@ class HomePage extends ConsumerWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                const _HoverBanner(),
                 _buildWeatherBar(weather),
                 const SizedBox(height: 16),
                 _buildDeviceCard(context, deviceStatus),
@@ -607,6 +609,115 @@ class _CloudFarmEntryCard extends ConsumerWidget {
           color: onSurface.withValues(alpha: 0.55),
         ),
       ),
+    );
+  }
+}
+
+/// 退出遥控后的悬停保持状态条：显示悬停中并接管降落/上锁
+class _HoverBanner extends StatelessWidget {
+  const _HoverBanner();
+
+  @override
+  Widget build(BuildContext context) {
+    return ValueListenableBuilder<bool>(
+      valueListenable: DroneLink.instance.hoveringNotifier,
+      builder: (context, hovering, _) {
+        if (!hovering) return const SizedBox.shrink();
+        return Padding(
+          padding: const EdgeInsets.only(bottom: 16),
+          child: Container(
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: AppColors.warning.withValues(alpha: 0.12),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: AppColors.warning.withValues(alpha: 0.6)),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    const Icon(Icons.pause_circle_outline,
+                        color: AppColors.warning, size: 20),
+                    const SizedBox(width: 6),
+                    const Expanded(
+                      child: Text(
+                        '无人机悬停保持中',
+                        style: TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                    TextButton(
+                      onPressed: () => context.push('/remote-control'),
+                      child: const Text('返回遥控'),
+                    ),
+                  ],
+                ),
+                const Text(
+                  '退出遥控后自动定高悬停（可能随风漂移），落地后请点上锁',
+                  style: TextStyle(fontSize: 12),
+                ),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    OutlinedButton.icon(
+                      onPressed: () {
+                        DroneLink.instance.descend();
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(
+                            content: Text('开始缓降（约 -1 m/s），落地后点上锁'),
+                          ),
+                        );
+                      },
+                      icon: const Icon(Icons.arrow_downward, size: 16),
+                      label: const Text('缓降'),
+                    ),
+                    const SizedBox(width: 8),
+                    ElevatedButton.icon(
+                      onPressed: () => _confirmDisarm(context),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: AppColors.error,
+                        foregroundColor: Colors.white,
+                      ),
+                      icon: const Icon(Icons.lock, size: 16),
+                      label: const Text('上锁'),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Future<void> _confirmDisarm(BuildContext context) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('上锁无人机'),
+        content: const Text('将立即停止电机（ARM:0）。确认无人机已落地或被安全接住？'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('取消'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: TextButton.styleFrom(foregroundColor: AppColors.error),
+            child: const Text('确认上锁'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    await DroneLink.instance.disarmAndShutdown();
+    if (!context.mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('已发送上锁指令，悬停保持结束')),
     );
   }
 }
