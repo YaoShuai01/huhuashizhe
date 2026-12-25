@@ -1373,6 +1373,15 @@ class VersionInfoPage extends ConsumerWidget {
   List<Widget> _buildUpdateHistory() {
     final histories = [
       {
+        'version': 'v3.14.10',
+        'date': '2026-12-25',
+        'content': [
+          '修复浅色模式下处方单页面按钮与底色混在一起、看不清的问题',
+          '扫码识别加固：优先 1080p 取景，每 4 帧一次整幅兜底，小二维码和远距离更易识别',
+          '扫码帧只取画面中心 72% 区域并直取灰度，识别更快更稳',
+        ],
+      },
+      {
         'version': 'v3.14.9',
         'date': '2026-12-24',
         'content': [
