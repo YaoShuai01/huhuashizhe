@@ -19,8 +19,11 @@
       -SkipPortal    不改官网门户、不重生成二维码、不推 portal 仓库
       -SkipDocs      不改两份文档基线
       -SkipCleanup   保留临时目录（排查用）
-      -KeepBuildDir  保留 D:\hhsz_build_XXXX
+      -CleanWork     发版前清空常驻构建目录 D:\hhsz_release_work（默认保留以加速下次构建）
       -OnlyDocs      只按当前版本号更新两份文档基线，其余全部跳过（写错文档时修复用）
+
+  构建说明：使用常驻目录 D:\hhsz_release_work 做增量构建（保留 .dart_tool/build/Gradle 缓存），
+  只同步改动文件；已从仓库删除的源码不会自动从该目录清除，如遇异常构建用 -CleanWork 全量重建。
 
   说明：整条链路一次跑完，只在失败时抛错，避免逐步确认的往返。
 #>
@@ -40,7 +43,7 @@ param(
     [switch]$SkipPortal,
     [switch]$SkipDocs,
     [switch]$SkipCleanup,
-    [switch]$KeepBuildDir,
+    [switch]$CleanWork,
     [switch]$OnlyDocs
 )
 
@@ -49,7 +52,7 @@ $ErrorActionPreference = 'Stop'
 $inv = [Globalization.CultureInfo]::InvariantCulture
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $portalDir = Join-Path $repoRoot 'portal'
-$buildDir = ''
+$workDir = 'D:\hhsz_release_work'
 $stepNo = 0
 $stopwatch = [Diagnostics.Stopwatch]::StartNew()
 
@@ -138,6 +141,57 @@ function Update-Docs {
     }
 }
 
+function Update-PortalFiles {
+    Write-Step '准备官网文件（版本/sha/大小、二维码、单文件、一致性校验）'
+    $htmlPath = Join-Path $portalDir 'index.html'
+    $html = [IO.File]::ReadAllText($htmlPath, [Text.Encoding]::UTF8)
+    $oldVer = [regex]::Match($html, 'v(\d+\.\d+\.\d+)').Groups[1].Value
+    $oldSha = [regex]::Match($html, 'SHA-256\s+([0-9a-f]{64})').Groups[1].Value
+    $oldBytesMatch = [regex]::Match($html, '([\d,]+) 字节 · ([\d.]+) MiB')
+    $mib = ([math]::Round($size / 1MB, 2)).ToString('0.00', $inv)
+    $mb = ([math]::Round($size / 1MB, 1)).ToString('0.0', $inv)
+    $bytesText = ('{0:N0}' -f $size)
+    if ($oldVer) { $html = $html.Replace("v$oldVer", "v$Version") }
+    if ($oldSha) { $html = $html.Replace($oldSha, $sha) }
+    if ($oldBytesMatch.Success) {
+        $oldBytes = $oldBytesMatch.Groups[1].Value
+        $oldMiB = $oldBytesMatch.Groups[2].Value
+        $html = $html.Replace("$oldBytes 字节 · $oldMiB MiB", "$bytesText 字节 · $mib MiB")
+        $oldMb = ([math]::Round([double]$oldMiB, 1)).ToString('0.0', $inv)
+        $html = $html.Replace("$oldMb MB", "$mb MB")
+    } else {
+        Write-Warning '门户中未找到「字节 · MiB」信息，跳过大小文案替换'
+    }
+    [IO.File]::WriteAllText($htmlPath, $html, (New-Object Text.UTF8Encoding($false)))
+    Write-Ok "门户版本 v$oldVer -> v$Version，sha/大小已同步"
+
+    $qrPath = Join-Path $portalDir 'assets\img\download-qr.png'
+    $qrScript = Join-Path $env:TEMP 'hhsz_qr.py'
+    $qrCode = @"
+import qrcode
+q = qrcode.QRCode(error_correction=qrcode.constants.ERROR_CORRECT_M, box_size=12, border=2)
+q.add_data(r'$apkUrl')
+q.make(fit=True)
+q.make_image(fill_color='black', back_color='white').convert('RGB').save(r'$qrPath')
+"@
+    [IO.File]::WriteAllText($qrScript, $qrCode, (New-Object Text.UTF8Encoding($false)))
+    python $qrScript
+    if ($LASTEXITCODE -ne 0) { throw '二维码生成失败（需要 python qrcode 包）' }
+    Remove-Item -LiteralPath $qrScript -Force
+    Write-Ok '二维码已按新下载地址重新生成'
+
+    Push-Location $portalDir
+    try {
+        python tools\build_singlefile.py
+        if ($LASTEXITCODE -ne 0) { throw 'build_singlefile.py 失败' }
+        python tools\check_versions.py --apk $apkPath
+        if ($LASTEXITCODE -ne 0) { throw 'check_versions.py 断言未通过' }
+    } finally {
+        Pop-Location
+    }
+    Write-Ok '官网文件已就绪（等待上传完成后推送）'
+}
+
 # ---------- 1. 版本号校验 ----------
 Write-Step '校验版本号'
 $versionFile = Join-Path $repoRoot 'lib\core\constants\app_version.dart'
@@ -168,24 +222,26 @@ if ($OnlyDocs) {
     return
 }
 
-# ---------- 2. 构建 ----------
+# ---------- 2. 构建（常驻目录增量） ----------
 if (-not $SkipBuild) {
-    Write-Step '复制源码并构建 release APK（耗时最长的一步）'
-    $buildDir = 'D:\hhsz_build_' + ($Version -replace '[^\d]', '')
-    if (Test-Path -LiteralPath $buildDir) {
-        Remove-Item -LiteralPath $buildDir -Recurse -Force
+    if ($CleanWork -and (Test-Path -LiteralPath $workDir)) {
+        Remove-Item -LiteralPath $workDir -Recurse -Force
     }
+    $firstCopy = -not (Test-Path -LiteralPath $workDir)
+    Write-Step ("增量构建 release APK（{0}）" -f ($(if ($firstCopy) { '首次全量复制' } else { '仅同步改动' })))
+    New-Item -ItemType Directory -Force -Path $workDir | Out-Null
     $excludeDirs = @(
         'build', '.dart_tool', '.git', 'esp32_drone_espfc', 'esp32_vision', 'model_trainer',
-        'server', 'portal', 'AI代理服务端部署包', '.uploads', '.docxbuild', '.preview'
+        'server', 'portal', 'AI代理服务端部署包', '.uploads', '.docxbuild', '.preview',
+        'ppt_work', '.trae-html-share-packages'
     ) | ForEach-Object { Join-Path $repoRoot $_ }
-    $roboArgs = @($repoRoot, $buildDir, '/E', '/XJ', '/XD') + $excludeDirs + @(
-        '/XF', '*.apk', '*.bin', '*.log', '/NFL', '/NDL', '/NJH', '/NJS', '/NP'
+    $roboArgs = @($repoRoot, $workDir, '/E', '/XJ', '/XD') + $excludeDirs + @(
+        '/XF', '*.apk', '*.bin', '*.log', '*.pptx', '*.docx', '/NFL', '/NDL', '/NJH', '/NJS', '/NP'
     )
     robocopy @roboArgs | Out-Null
-    if ($LASTEXITCODE -ge 8) { throw "robocopy 复制源码失败（exit=$LASTEXITCODE）" }
+    if ($LASTEXITCODE -ge 8) { throw "robocopy 同步源码失败（exit=$LASTEXITCODE）" }
 
-    Push-Location $buildDir
+    Push-Location $workDir
     try {
         flutter pub get
         if ($LASTEXITCODE -ne 0) { throw 'flutter pub get 失败' }
@@ -200,7 +256,7 @@ if (-not $SkipBuild) {
     } finally {
         Pop-Location
     }
-    $builtApk = Join-Path $buildDir 'build\app\outputs\flutter-apk\app-release.apk'
+    $builtApk = Join-Path $workDir 'build\app\outputs\flutter-apk\app-release.apk'
     if (-not (Test-Path -LiteralPath $builtApk)) { throw "未找到构建产物：$builtApk" }
     Copy-Item -LiteralPath $builtApk -Destination $apkPath -Force
     Write-Ok 'APK 已复制到项目根目录'
@@ -258,13 +314,43 @@ if ($apksigner) {
 Write-Ok ("大小 {0:N0} 字节（{1:N1} MB）" -f $size, ($size / 1MB))
 Write-Ok "sha256 $sha"
 
-# ---------- 4. 发布到阿里云 ----------
+# ---------- 4. 上传 APK 与官网准备并行 ----------
 if (-not $AdminKey) {
     throw '请用 -AdminKey 传入管理员密钥（脚本非交互，不会提示输入）'
 }
-Write-Step '发布到阿里云服务器'
-& (Join-Path $PSScriptRoot 'publish-update.ps1') -Apk $apkPath -Notes $Notes -Version $Version `
-    -ServerBaseUrl $ServerBaseUrl -AdminKey $AdminKey
+Write-Step '后台上传 APK'
+$publishScript = Join-Path $PSScriptRoot 'publish-update.ps1'
+$uploadJob = Start-Job -ScriptBlock {
+    param($publishPs1, $apk, $notes, $ver, $base, $key)
+    & $publishPs1 -Apk $apk -Notes $notes -Version $ver -ServerBaseUrl $base -AdminKey $key
+} -ArgumentList $publishScript, $apkPath, $Notes, $Version, $ServerBaseUrl, $AdminKey
+Write-Ok '上传已开始（后台进行）'
+
+if (-not $SkipPortal) {
+    try {
+        Update-PortalFiles
+    } catch {
+        Stop-Job $uploadJob -ErrorAction SilentlyContinue
+        Remove-Job $uploadJob -Force -ErrorAction SilentlyContinue
+        throw
+    }
+}
+
+Write-Step '等待 APK 上传完成'
+if (-not (Wait-Job $uploadJob -Timeout 1800)) {
+    Stop-Job $uploadJob -ErrorAction SilentlyContinue
+    Remove-Job $uploadJob -Force -ErrorAction SilentlyContinue
+    throw 'APK 上传超时（30 分钟）'
+}
+$uploadState = $uploadJob.State
+$uploadLog = Receive-Job $uploadJob
+Remove-Job $uploadJob -Force -ErrorAction SilentlyContinue
+if ($uploadState -ne 'Completed') {
+    $uploadLog | Select-Object -Last 20 | Write-Host
+    throw 'APK 上传失败'
+}
+$uploadLog | Select-Object -Last 5 | ForEach-Object { Write-Host "    $_" }
+Write-Ok 'APK 已上传'
 
 # ---------- 5. 线上验证 ----------
 Write-Step '线上验证（版本/HEAD/Range）'
@@ -282,55 +368,6 @@ Write-Ok '线上版本、大小、断点续传均正常'
 
 # ---------- 6. 官网门户 + 二维码 + 镜像 ----------
 if (-not $SkipPortal) {
-    Write-Step '更新官网门户与二维码'
-    $htmlPath = Join-Path $portalDir 'index.html'
-    $html = [IO.File]::ReadAllText($htmlPath, [Text.Encoding]::UTF8)
-    $oldVer = [regex]::Match($html, 'v(\d+\.\d+\.\d+)').Groups[1].Value
-    $oldSha = [regex]::Match($html, 'SHA-256\s+([0-9a-f]{64})').Groups[1].Value
-    $oldBytesMatch = [regex]::Match($html, '([\d,]+) 字节 · ([\d.]+) MiB')
-    $mib = ([math]::Round($size / 1MB, 2)).ToString('0.00', $inv)
-    $mb = ([math]::Round($size / 1MB, 1)).ToString('0.0', $inv)
-    $bytesText = ('{0:N0}' -f $size)
-    if ($oldVer) { $html = $html.Replace("v$oldVer", "v$Version") }
-    if ($oldSha) { $html = $html.Replace($oldSha, $sha) }
-    if ($oldBytesMatch.Success) {
-        $oldBytes = $oldBytesMatch.Groups[1].Value
-        $oldMiB = $oldBytesMatch.Groups[2].Value
-        $html = $html.Replace("$oldBytes 字节 · $oldMiB MiB", "$bytesText 字节 · $mib MiB")
-        $oldMb = ([math]::Round([double]$oldMiB, 1)).ToString('0.0', $inv)
-        $html = $html.Replace("$oldMb MB", "$mb MB")
-    } else {
-        Write-Warning '门户中未找到「字节 · MiB」信息，跳过大小文案替换'
-    }
-    [IO.File]::WriteAllText($htmlPath, $html, (New-Object Text.UTF8Encoding($false)))
-    Write-Ok "门户版本 v$oldVer -> v$Version，sha/大小已同步"
-
-    $qrPath = Join-Path $portalDir 'assets\img\download-qr.png'
-    $qrScript = Join-Path $env:TEMP 'hhsz_qr.py'
-    $qrCode = @"
-import qrcode
-q = qrcode.QRCode(error_correction=qrcode.constants.ERROR_CORRECT_M, box_size=12, border=2)
-q.add_data(r'$apkUrl')
-q.make(fit=True)
-q.make_image(fill_color='black', back_color='white').convert('RGB').save(r'$qrPath')
-"@
-    [IO.File]::WriteAllText($qrScript, $qrCode, (New-Object Text.UTF8Encoding($false)))
-    python $qrScript
-    if ($LASTEXITCODE -ne 0) { throw '二维码生成失败（需要 python qrcode 包）' }
-    Remove-Item -LiteralPath $qrScript -Force
-    Write-Ok '二维码已按新下载地址重新生成'
-
-    Push-Location $portalDir
-    try {
-        python tools\build_singlefile.py
-        if ($LASTEXITCODE -ne 0) { throw 'build_singlefile.py 失败' }
-        python tools\check_versions.py --apk $apkPath
-        if ($LASTEXITCODE -ne 0) { throw 'check_versions.py 断言未通过' }
-    } finally {
-        Pop-Location
-    }
-    Write-Ok '单文件页与版本一致性校验通过'
-
     Write-Step '提交并推送门户仓库'
     git -C $portalDir add -A
     git -C $portalDir commit -m "update: 下载版本更新至 v$Version" | Out-Null
@@ -397,7 +434,7 @@ Write-Ok '主仓库已推送'
 if (-not $SkipCleanup) {
     Write-Step '清理临时目录'
     $cleanup = @('C:\hhsz_check', 'C:\hhsz_site_upload')
-    if ($buildDir -and -not $KeepBuildDir) { $cleanup = @($buildDir) + $cleanup }
+    if ($CleanWork) { $cleanup = @($workDir) + $cleanup }
     foreach ($path in $cleanup) {
         if ([string]::IsNullOrWhiteSpace($path)) { continue }
         $full = [IO.Path]::GetFullPath($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($path))
