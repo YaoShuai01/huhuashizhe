@@ -47,6 +47,13 @@ esp32_p4_vision/sdkconfig
 esp32_p4_vision/pc_viewer/*.jpg
 esp32_p4_vision/pc_viewer/*.png
 
+# ESP32-P4 H.264 图传推流工程（UDP 5000 / ESP-Hosted）
+esp32_p4_stream/build/
+esp32_p4_stream/managed_components/
+esp32_p4_stream/.cache/
+esp32_p4_stream/sdkconfig
+esp32_p4_stream/dependencies.lock
+
 # Android Studio will place build artifacts here
 /android/app/debug
 /android/app/profile

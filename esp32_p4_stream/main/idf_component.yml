@@ -1,0 +1,9 @@
+dependencies:
+  idf: ">=5.5"
+  # P4 H.264 图传工程：esp_video / esp_hosted / esp_wifi_remote 走组件注册表，
+  # example_video_common 随工程自带（注册表无发布，版本需与 esp_video 2.6.x 匹配）
+  esp_video: ">=2.6,<3.0"
+  example_video_common:
+    override_path: "../components/example_video_common"
+  espressif/esp_hosted: "3.1.0"
+  espressif/esp_wifi_remote: ">=1.6,<2.0"
