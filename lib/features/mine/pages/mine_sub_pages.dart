@@ -1373,6 +1373,17 @@ class VersionInfoPage extends ConsumerWidget {
   List<Widget> _buildUpdateHistory() {
     final histories = [
       {
+        'version': 'v3.14.11',
+        'date': '2026-12-28',
+        'content': [
+          '退出遥控不再直接上锁：已解锁时自动发送悬停包并保活，避免误退出导致失联坠机',
+          '遥控 UDP 链路改为 App 级单例，退出遥控页不再断开连接',
+          '首页新增悬停状态条，可一键返回遥控、缓降或上锁（上锁需确认）',
+          'Android 新增前台服务与唤醒锁保活，锁屏或切后台悬停更稳',
+          '修复上锁指令只置脏标记、退出后发不出去的问题',
+        ],
+      },
+      {
         'version': 'v3.14.10',
         'date': '2026-12-25',
         'content': [
