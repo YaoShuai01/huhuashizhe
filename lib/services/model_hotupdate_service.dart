@@ -65,11 +65,17 @@ class ModelHotupdateService {
 
   bool _checking = false;
 
+  /// 清单是否来自自有服务器（只有这种清单才允许触发本地删除）
+  bool _fromOwnServer = false;
+
   /// 热更新状态（供UI显示）
   HotupdatePhase phase = HotupdatePhase.idle;
   double progress = 0;
   String currentName = '';
   final List<String> newlyAdded = [];
+
+  /// 本次被清单淘汰、已从本机物理删除的模型名
+  final List<String> removedNames = [];
 
   Directory? _dirCache;
 
@@ -110,10 +116,20 @@ class ModelHotupdateService {
     if (_checking) return;
     _checking = true;
     newlyAdded.clear();
+    removedNames.clear();
     try {
       final manifest = await _fetchManifest();
-      if (manifest == null || manifest.isEmpty) {
+      if (manifest == null) {
         phase = HotupdatePhase.idle;
+        return;
+      }
+      // 清单是权威列表：只认自有服务器下发的清单，避免 GitHub 兜底清单把本地模型误删
+      if (_fromOwnServer) {
+        final removed = await pruneMissing(manifest);
+        if (removed.isNotEmpty) removedNames.addAll(removed);
+      }
+      if (manifest.isEmpty) {
+        phase = HotupdatePhase.done;
         return;
       }
 
@@ -138,8 +154,37 @@ class ModelHotupdateService {
     }
   }
 
+  /// 物理删除本机已下载的某个热更新模型（.tflite 和 .json 两个文件一起删）
+  Future<bool> deleteLocal(String id) async {
+    final dir = await modelsDir();
+    var deleted = false;
+    for (final suffix in ['.tflite', '.json']) {
+      final f = File('${dir.path}/$id$suffix');
+      if (await f.exists()) {
+        await f.delete();
+        deleted = true;
+      }
+    }
+    if (deleted) debugPrint('[Hotupdate] 已删除本地模型文件: $id');
+    return deleted;
+  }
+
+  /// 清单里没有的本地热更新模型，全部从本机物理删除
+  Future<List<String>> pruneMissing(List<RemoteModelMeta> manifest) async {
+    final keep = manifest.map((m) => m.id).toSet();
+    final removed = <String>[];
+    for (final m in await listLocalModels()) {
+      if (keep.contains(m.id)) continue;
+      if (await deleteLocal(m.id)) removed.add(m.name);
+    }
+    return removed;
+  }
+
   Future<List<RemoteModelMeta>?> _fetchManifest() async {
-    for (final url in _manifestUrls) {
+    _fromOwnServer = false;
+    final urls = _manifestUrls;
+    for (var i = 0; i < urls.length; i++) {
+      final url = urls[i];
       try {
         final r = await _dio.get<String>(
           url,
@@ -150,6 +195,7 @@ class ModelHotupdateService {
         final models = list
             .map((e) => RemoteModelMeta.fromJson(e as Map<String, dynamic>))
             .toList();
+        _fromOwnServer = i == 0; // 第 0 个通道就是自有服务器
         debugPrint('[Hotupdate] 清单成功: $url（${models.length} 个模型）');
         return models;
       } catch (e) {

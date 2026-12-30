@@ -128,6 +128,73 @@ class _ModelTestPageState extends ConsumerState<ModelTestPage> {
     _checkHotupdate();
   }
 
+  /// 云端模型管理：列出本机已下载的热更新模型，可逐个物理删除
+  Future<void> _openModelManager() async {
+    final locals = _models.where((m) => m.filePath != null).toList();
+    await showModalBottomSheet<void>(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Padding(
+              padding: EdgeInsets.fromLTRB(16, 16, 16, 8),
+              child: Text('云端模型管理',
+                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+            ),
+            if (locals.isEmpty)
+              const Padding(
+                padding: EdgeInsets.fromLTRB(16, 8, 16, 24),
+                child: Text('本机还没有下载过云端模型',
+                    style: TextStyle(fontSize: 14)),
+              ),
+            for (final m in locals)
+              ListTile(
+                title: Text(m.name, style: const TextStyle(fontSize: 14)),
+                subtitle: Text(m.id, style: const TextStyle(fontSize: 12)),
+                trailing: IconButton(
+                  icon: const Icon(Icons.delete_outline, size: 20),
+                  tooltip: '从本机删除',
+                  onPressed: () async {
+                    final yes = await showDialog<bool>(
+                      context: ctx,
+                      builder: (d) => AlertDialog(
+                        title: const Text('删除模型'),
+                        content: Text('将从本机物理删除「${m.name}」的模型文件，删除后要重新下载才能用。'),
+                        actions: [
+                          TextButton(
+                              onPressed: () => Navigator.pop(d, false),
+                              child: const Text('取消')),
+                          TextButton(
+                              onPressed: () => Navigator.pop(d, true),
+                              child: const Text('删除')),
+                        ],
+                      ),
+                    );
+                    if (yes != true) return;
+                    await ModelHotupdateService.instance.deleteLocal(m.id);
+                    if (!ctx.mounted) return;
+                    Navigator.pop(ctx);
+                    if (!mounted) return;
+                    final all = await loadAllModels();
+                    if (!mounted) return;
+                    setState(() {
+                      _models = all;
+                      _model = modelEntryOf(_model.id, all);
+                    });
+                    await _loadModel();
+                    if (mounted) _showSnack('已从本机删除：${m.name}');
+                  },
+                ),
+              ),
+            const SizedBox(height: 12),
+          ],
+        ),
+      ),
+    );
+  }
+
   /// 静默检查模型热更新：有新模型后台下载，完成后自动进下拉列表
   Future<void> _checkHotupdate() async {
     final svc = ModelHotupdateService.instance;
@@ -141,10 +208,13 @@ class _ModelTestPageState extends ConsumerState<ModelTestPage> {
         ..clear()
         ..addAll(svc.newlyAdded);
     });
-    if (svc.newlyAdded.isNotEmpty) {
+    if (svc.newlyAdded.isNotEmpty || svc.removedNames.isNotEmpty) {
       final all = await loadAllModels();
       if (!mounted) return;
       setState(() => _models = all);
+    }
+    if (svc.removedNames.isNotEmpty) {
+      _showSnack('已清理 ${svc.removedNames.length} 个过期模型');
     }
     // 5秒后收起"已完成"横幅
     if (_hotPhase == HotupdatePhase.done && _hotAdded.isNotEmpty) {
@@ -495,6 +565,13 @@ class _ModelTestPageState extends ConsumerState<ModelTestPage> {
               ],
             ),
           ),
+          actions: [
+            IconButton(
+              tooltip: '云端模型管理',
+              icon: const Icon(Icons.settings_suggest_outlined),
+              onPressed: _openModelManager,
+            ),
+          ],
         ),
         body: LayoutBuilder(
           builder: (context, constraints) {
