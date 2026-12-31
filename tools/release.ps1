@@ -52,6 +52,9 @@ $ErrorActionPreference = 'Stop'
 $inv = [Globalization.CultureInfo]::InvariantCulture
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $portalDir = Join-Path $repoRoot 'portal'
+# 官网文件路径放在脚本作用域：Update-PortalFiles 生成，后续镜像同步还要使用
+$htmlPath = Join-Path $portalDir 'index.html'
+$qrPath = Join-Path $portalDir 'assets\img\download-qr.png'
 $workDir = 'D:\hhsz_release_work'
 $stepNo = 0
 $stopwatch = [Diagnostics.Stopwatch]::StartNew()
@@ -143,7 +146,6 @@ function Update-Docs {
 
 function Update-PortalFiles {
     Write-Step '准备官网文件（版本/sha/大小、二维码、单文件、一致性校验）'
-    $htmlPath = Join-Path $portalDir 'index.html'
     $html = [IO.File]::ReadAllText($htmlPath, [Text.Encoding]::UTF8)
     $oldVer = [regex]::Match($html, 'v(\d+\.\d+\.\d+)').Groups[1].Value
     $oldSha = [regex]::Match($html, 'SHA-256\s+([0-9a-f]{64})').Groups[1].Value
@@ -165,7 +167,6 @@ function Update-PortalFiles {
     [IO.File]::WriteAllText($htmlPath, $html, (New-Object Text.UTF8Encoding($false)))
     Write-Ok "门户版本 v$oldVer -> v$Version，sha/大小已同步"
 
-    $qrPath = Join-Path $portalDir 'assets\img\download-qr.png'
     $qrScript = Join-Path $env:TEMP 'hhsz_qr.py'
     $qrCode = @"
 import qrcode

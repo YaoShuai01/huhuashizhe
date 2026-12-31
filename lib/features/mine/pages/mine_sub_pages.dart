@@ -1373,6 +1373,15 @@ class VersionInfoPage extends ConsumerWidget {
   List<Widget> _buildUpdateHistory() {
     final histories = [
       {
+        'version': 'v3.14.12',
+        'date': '2026-12-31',
+        'content': [
+          '模型测试页右上角新增「云端模型管理」，可查看并逐个删除本机已下载的模型',
+          '云端清单作为权威列表：自有服务器清单中已下架的过期模型会自动清理本机文件，释放存储空间',
+          '网络异常或使用 GitHub 备用清单时不删除任何本地模型，避免误删',
+        ],
+      },
+      {
         'version': 'v3.14.11',
         'date': '2026-12-28',
         'content': [
