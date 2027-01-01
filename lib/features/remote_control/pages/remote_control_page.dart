@@ -17,6 +17,7 @@ import '../../../core/theme/app_theme.dart';
 import '../../../data/local_database.dart';
 import '../../../providers/weather_provider.dart';
 import '../../../services/ai_suggestion_worker.dart';
+import '../../../services/broadcast_text_service.dart';
 import '../../../services/drone_link.dart';
 import '../../../services/drone_udp_service.dart';
 import '../../../services/growth_record_store.dart';
@@ -27,6 +28,7 @@ import '../../../services/satellite_service.dart';
 import '../../../services/vision_stream_service.dart';
 import '../../../services/voice_service.dart';
 import '../../../services/ys_image_store.dart';
+import '../../../widgets/floating_broadcast_button.dart';
 import '../../model_test/data/model_catalog.dart';
 import '../../model_test/widgets/warning_detail_card.dart';
 import '../widgets/drone_joystick.dart';
@@ -123,6 +125,8 @@ class _RemoteControlPageState extends ConsumerState<RemoteControlPage>
     _vision.photoNotifier.addListener(_onPhoto);
     // 病虫害识别：订阅图传帧（识别开关打开后消费帧做推理）
     _vision.frameNotifier.addListener(_onVisionFrame);
+    // 一键播报文案热更新轮询
+    BroadcastTextService.instance.start();
     _initRecognition();
     _initH264();
     // 把当前画质档位同步进遥控 UDP 包（VQ:<fps>）
@@ -145,6 +149,7 @@ class _RemoteControlPageState extends ConsumerState<RemoteControlPage>
     // UDP 链路是 App 级单例，不在这里销毁（可能正处于悬停保持）
     _vision.photoNotifier.removeListener(_onPhoto);
     _vision.frameNotifier.removeListener(_onVisionFrame);
+    BroadcastTextService.instance.stop();
     _vision.dispose();
     _inference.dispose();
     _h264RecogTimer?.cancel();
@@ -1581,6 +1586,8 @@ class _RemoteControlPageState extends ConsumerState<RemoteControlPage>
                 },
               ),
             ),
+            // 一键播报悬浮按钮：右下角默认，长按可拖到页面任意位置
+            const FloatingBroadcastButton(pageKey: 'remote'),
           ],
         ),
       ),
@@ -1806,18 +1813,6 @@ class _RemoteControlPageState extends ConsumerState<RemoteControlPage>
                     _vision.setFlip(hmirror: _flipH, vflip: v);
                   },
                   active: _flipV,
-                ),
-                const SizedBox(width: 4),
-                // 一键播报：图标无文字，点击播报写死文案
-                _buildIconButton(
-                  Icons.campaign,
-                  '一键播报',
-                  () {
-                    VoiceService.instance.speak(
-                      '检测到双霉病，检测到双霉病，已记录',
-                      priority: VoicePriority.alert,
-                    );
-                  },
                 ),
               ],
             ),

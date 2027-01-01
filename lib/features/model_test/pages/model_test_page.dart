@@ -14,11 +14,13 @@ import '../../../core/theme/app_theme.dart';
 import '../../../data/local_database.dart';
 import '../../../providers/weather_provider.dart';
 import '../../../services/ai_suggestion_worker.dart';
+import '../../../services/broadcast_text_service.dart';
 import '../../../services/growth_record_store.dart';
 import '../../../services/model_hotupdate_service.dart';
 import '../../../services/model_inference_service.dart';
 import '../../../services/voice_service.dart';
 import '../../../services/ys_image_store.dart';
+import '../../../widgets/floating_broadcast_button.dart';
 import '../data/model_catalog.dart';
 import '../data/model_labels.dart';
 import '../widgets/warning_detail_card.dart';
@@ -96,6 +98,8 @@ class _ModelTestPageState extends ConsumerState<ModelTestPage> {
   @override
   void initState() {
     super.initState();
+    // 一键播报文案热更新轮询
+    BroadcastTextService.instance.start();
     _initModels();
   }
 
@@ -228,6 +232,7 @@ class _ModelTestPageState extends ConsumerState<ModelTestPage> {
   void dispose() {
     _stopCamera();
     _inference.dispose();
+    BroadcastTextService.instance.stop();
     // 退出后恢复全方向，别把整个 App 锁在竖屏。
     SystemChrome.setPreferredOrientations(DeviceOrientation.values);
     super.dispose();
@@ -573,24 +578,30 @@ class _ModelTestPageState extends ConsumerState<ModelTestPage> {
             ),
           ],
         ),
-        body: LayoutBuilder(
-          builder: (context, constraints) {
-            final preview = modelTestPreviewSize(constraints.biggest);
-            return Column(
-              children: [
-                // 模型热更新横幅（静默下载完成后短暂提示）
-                if (_hotPhase == HotupdatePhase.done && _hotAdded.isNotEmpty)
-                  _buildHotupdateBanner(),
-                // 摄像头预览区
-                _buildCameraArea(preview),
-                // 开关与状态
-                _buildSwitchBar(),
-                const Divider(height: 1),
-                // 预警列表
-                Expanded(child: _buildWarningList(groups)),
-              ],
-            );
-          },
+        body: Stack(
+          children: [
+            LayoutBuilder(
+              builder: (context, constraints) {
+                final preview = modelTestPreviewSize(constraints.biggest);
+                return Column(
+                  children: [
+                    // 模型热更新横幅（静默下载完成后短暂提示）
+                    if (_hotPhase == HotupdatePhase.done && _hotAdded.isNotEmpty)
+                      _buildHotupdateBanner(),
+                    // 摄像头预览区
+                    _buildCameraArea(preview),
+                    // 开关与状态
+                    _buildSwitchBar(),
+                    const Divider(height: 1),
+                    // 预警列表
+                    Expanded(child: _buildWarningList(groups)),
+                  ],
+                );
+              },
+            ),
+            // 一键播报悬浮按钮：右下角默认，长按可拖到页面任意位置
+            const FloatingBroadcastButton(pageKey: 'modelTest'),
+          ],
         ),
       ),
     );

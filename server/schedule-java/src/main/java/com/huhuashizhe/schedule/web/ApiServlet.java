@@ -9,6 +9,7 @@ import com.huhuashizhe.schedule.db.ScheduleRepository;
 import com.huhuashizhe.schedule.model.AiConfigRequest;
 import com.huhuashizhe.schedule.model.AuthRequest;
 import com.huhuashizhe.schedule.model.AuthResponse;
+import com.huhuashizhe.schedule.model.BroadcastRequest;
 import com.huhuashizhe.schedule.model.ConflictResponse;
 import com.huhuashizhe.schedule.model.ErrorResponse;
 import com.huhuashizhe.schedule.model.MemberRequest;
@@ -71,6 +72,7 @@ import java.util.stream.Stream;
  * GET  /health       健康检查
  * GET  /version      -> 最新 App 版本信息（服务器本地发布）
  * POST /admin/publish?version=x.y.z&versionCode=n&notes=...  admin Bearer token，请求体为 APK 原始字节
+ * POST /admin/broadcast {text}  admin Bearer token -> 一键播报热更新文本（手机端 GET /app/broadcast.json 拉取）
  */
 @WebServlet(name = "scheduleApiServlet", urlPatterns = {"/*"}, loadOnStartup = 1)
 public class ApiServlet extends HttpServlet {
@@ -175,6 +177,12 @@ public class ApiServlet extends HttpServlet {
             if ("/admin/publish".equals(path) && "POST".equalsIgnoreCase(request.getMethod())) {
                 requireAdmin(request);
                 publishApp(request, response);
+                return;
+            }
+            // 一键播报文本热更新：PC 发布工具写入，手机端直接 GET /app/broadcast.json
+            if ("/admin/broadcast".equals(path) && "POST".equalsIgnoreCase(request.getMethod())) {
+                requireAdmin(request);
+                publishBroadcast(request, response);
                 return;
             }
             if ("/ai-admin".equals(path) && "GET".equalsIgnoreCase(request.getMethod())) {
@@ -371,6 +379,35 @@ public class ApiServlet extends HttpServlet {
     }
 
     /** APK 与 version.json 的存放目录：Tomcat ROOT webapp 下的 app 目录。 */
+    /** 播报文本写入 ROOT 静态目录 broadcast.json：手机端轮询 GET /app/broadcast.json 即时生效，无需发版。 */
+    private void publishBroadcast(HttpServletRequest request, HttpServletResponse response) throws IOException {
+        BroadcastRequest body = readBody(request, BroadcastRequest.class);
+        String text = body.text == null ? "" : body.text.trim();
+        if (text.isEmpty()) {
+            throw new ApiException(400, "invalid_request", "播报文本不能为空");
+        }
+        if (text.length() > 500) {
+            throw new ApiException(400, "invalid_request", "播报文本过长（上限500字）");
+        }
+        Path dir = appDir();
+        Files.createDirectories(dir);
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("text", text);
+        payload.put("updatedAt", Instant.now().toString());
+        Path target = dir.resolve("broadcast.json");
+        Path tmp = dir.resolve("broadcast.json.uploading");
+        Files.write(tmp, mapper.writeValueAsBytes(payload),
+                StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE);
+        Files.move(tmp, target,
+                StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+        LOG.info("播报文本已更新: " + text);
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("ok", true);
+        result.put("text", text);
+        result.put("updatedAt", payload.get("updatedAt"));
+        write(response, 200, result);
+    }
+
     private Path appDir() {
         String base = System.getProperty("catalina.base");
         if (base == null || base.trim().isEmpty()) {
