@@ -378,19 +378,30 @@ if (-not $SkipPortal) {
 
     Write-Step '等待 GitHub Pages 生效'
     $pagesOk = $false
+    $portalHead = (git -C $portalDir rev-parse HEAD).Trim()
     for ($i = 1; $i -le 8; $i++) {
-        try {
-            $pagesHtml = (Invoke-WebRequest -Uri 'https://yaoshuai01.github.io/huhuashizhe-portal/' `
-                -UseBasicParsing -TimeoutSec 40 -Headers @{ 'Cache-Control' = 'no-cache' }).Content
-            if ($pagesHtml -match [regex]::Escape("v$Version") -and $pagesHtml -match $sha.Substring(0, 8)) {
-                $pagesOk = $true
-                break
-            }
-        } catch { }
-        Start-Sleep -Seconds 15
+        $cacheBuster = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+        $pagesUrl = "https://yaoshuai01.github.io/huhuashizhe-portal/?cb=$cacheBuster"
+        $pagesHtml = (curl.exe -fsSL --max-time 20 -H 'Cache-Control: no-cache' $pagesUrl | Out-String)
+        if ($LASTEXITCODE -eq 0 -and
+            $pagesHtml -match [regex]::Escape("v$Version") -and
+            $pagesHtml -match $sha.Substring(0, 8)) {
+            $pagesOk = $true
+            break
+        }
+        Start-Sleep -Seconds 10
     }
-    if (-not $pagesOk) { throw 'GitHub Pages 未在预期时间内更新到新版本' }
-    Write-Ok 'GitHub Pages 已生效'
+    if (-not $pagesOk) {
+        # 本机访问 github.io 经常超时；若 GitHub 侧最新 Pages 构建已完成且提交一致，按成功继续，避免阻断镜像/文档/主仓库提交。
+        $latestBuild = gh api repos/YaoShuai01/huhuashizhe-portal/pages/builds/latest | ConvertFrom-Json
+        if ($latestBuild.status -eq 'built' -and $latestBuild.commit -eq $portalHead) {
+            Write-Warning 'Pages 页面本机轮询超时；GitHub 构建状态已 built 且提交一致，继续后续步骤'
+        } else {
+            throw "GitHub Pages 未生效，且最新构建状态不匹配：status=$($latestBuild.status), commit=$($latestBuild.commit), expected=$portalHead"
+        }
+    } else {
+        Write-Ok 'GitHub Pages 已生效'
+    }
 
     Write-Step '同步服务器镜像 /site/'
     if (-not (Test-Path -LiteralPath $SshKey)) { throw "找不到 SSH 私钥：$SshKey" }

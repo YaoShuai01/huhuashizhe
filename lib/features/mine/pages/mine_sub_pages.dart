@@ -1373,6 +1373,13 @@ class VersionInfoPage extends ConsumerWidget {
   List<Widget> _buildUpdateHistory() {
     final histories = [
       {
+        'version': 'v3.14.13',
+        'date': '2027-01-01',
+        'content': [
+          '优化用户体验',
+        ],
+      },
+      {
         'version': 'v3.14.12',
         'date': '2026-12-31',
         'content': [
