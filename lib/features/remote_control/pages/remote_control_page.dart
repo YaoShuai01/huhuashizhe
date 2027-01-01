@@ -1807,6 +1807,18 @@ class _RemoteControlPageState extends ConsumerState<RemoteControlPage>
                   },
                   active: _flipV,
                 ),
+                const SizedBox(width: 4),
+                // 一键播报：图标无文字，点击播报写死文案
+                _buildIconButton(
+                  Icons.campaign,
+                  '一键播报',
+                  () {
+                    VoiceService.instance.speak(
+                      '检测到双霉病，检测到双霉病，已记录',
+                      priority: VoicePriority.alert,
+                    );
+                  },
+                ),
               ],
             ),
           ),

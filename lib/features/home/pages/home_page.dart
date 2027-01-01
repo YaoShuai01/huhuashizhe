@@ -307,7 +307,7 @@ class HomePage extends ConsumerWidget {
         _buildActionCard(
           context,
           icon: Icons.center_focus_strong,
-          title: '模型测试',
+          title: '快速识别',
           subtitle: '摄像头实时作物问题识别',
           color: const Color(0xFF00897B),
           onTap: () => context.push('/model-test'),

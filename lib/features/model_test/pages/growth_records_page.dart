@@ -41,7 +41,7 @@ class _GrowthRecordsPageState extends State<GrowthRecordsPage> {
                   Text('暂无病虫害记录',
                       style: TextStyle(color: context.palette.textHint, fontSize: 15)),
                   SizedBox(height: 4),
-                  Text('在首页进入"模型测试"进行一次实时识别后自动同步',
+                  Text('在首页进入"快速识别"或使用遥控器识别后自动同步',
                       style: TextStyle(color: context.palette.textHint, fontSize: 12)),
                 ],
               ),
