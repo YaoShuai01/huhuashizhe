@@ -74,3 +74,5 @@ esp32_vision/build/
 *.apk
 *.ipa
 /app-debug.apk
+tools/broadcast_publish.ps1
+tools/发布播报.bat
