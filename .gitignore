@@ -76,3 +76,4 @@ esp32_vision/build/
 /app-debug.apk
 tools/broadcast_publish.ps1
 tools/发布播报.bat
+tools/播报发布工具.html

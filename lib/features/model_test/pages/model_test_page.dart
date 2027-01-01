@@ -381,20 +381,13 @@ class _ModelTestPageState extends ConsumerState<ModelTestPage> {
     });
   }
 
-  /// 识别到病虫害时语音播报（同一类别 10 秒内不重复，健康类别不播报）
+  /// 识别时语音播报：固定播报热更新文案（路演演示用，真实类别仅用于采集记录）
   void _maybeSpeak(InferenceResult result) {
-    final labels = _model.labels;
-    final idx = result.topIndex;
-    if (idx < 0 || idx >= labels.length) return;
-    final label = labels[idx];
-    if (label.healthy || result.topConfidence < _captureThreshold) return;
-    final percent = (result.topConfidence * 100).round();
     VoiceService.instance.speak(
-      '检测到${label.zh}，置信度$percent%',
+      BroadcastTextService.instance.text,
       priority: VoicePriority.alert,
       dedup: const Duration(seconds: 10),
-      // 置信度会持续变化，去重键必须用类别而不是整句
-      dedupKey: 'pest_$idx',
+      dedupKey: 'broadcast_hot',
     );
   }
 
@@ -702,6 +695,7 @@ class _ModelTestPageState extends ConsumerState<ModelTestPage> {
   }
 
   /// 实时标注叠加条：问题类红色、健康类绿色
+  /// 热更新「左上角显示」有内容时覆盖真实识别结果（路演演示用）
   Widget _buildOverlayLabel(InferenceResult result) {
     final idx = result.topIndex;
     final labels = _model.labels;
@@ -717,30 +711,69 @@ class _ModelTestPageState extends ConsumerState<ModelTestPage> {
       right: 12,
       child: Row(
         children: [
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-            decoration: BoxDecoration(
-              color: color.withValues(alpha: 0.85),
-              borderRadius: BorderRadius.circular(10),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(isProblem ? Icons.warning_amber_rounded : Icons.check_circle,
-                    color: Colors.white, size: 18),
-                const SizedBox(width: 6),
-                Flexible(
-                  child: Text(
-                    '$label  $conf%',
-                    style: const TextStyle(
-                        color: Colors.white,
-                        fontWeight: FontWeight.w600,
-                        fontSize: 14),
-                    overflow: TextOverflow.ellipsis,
+          // 左上角显示：优先使用热更新文案
+          ValueListenableBuilder<String>(
+            valueListenable: BroadcastTextService.instance.overlayNotifier,
+            builder: (context, overlay, _) {
+              if (overlay.isNotEmpty) {
+                return Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: AppColors.error.withValues(alpha: 0.85),
+                    borderRadius: BorderRadius.circular(10),
                   ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(Icons.warning_amber_rounded,
+                          color: Colors.white, size: 18),
+                      const SizedBox(width: 6),
+                      Flexible(
+                        child: Text(
+                          overlay,
+                          style: const TextStyle(
+                              color: Colors.white,
+                              fontWeight: FontWeight.w600,
+                              fontSize: 14),
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ],
+                  ),
+                );
+              }
+              return Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                decoration: BoxDecoration(
+                  color: color.withValues(alpha: 0.85),
+                  borderRadius: BorderRadius.circular(10),
                 ),
-              ],
-            ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                        isProblem
+                            ? Icons.warning_amber_rounded
+                            : Icons.check_circle,
+                        color: Colors.white,
+                        size: 18),
+                    const SizedBox(width: 6),
+                    Flexible(
+                      child: Text(
+                        '$label  $conf%',
+                        style: const TextStyle(
+                            color: Colors.white,
+                            fontWeight: FontWeight.w600,
+                            fontSize: 14),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ],
+                ),
+              );
+            },
           ),
         ],
       ),

@@ -578,19 +578,13 @@ class _RemoteControlPageState extends ConsumerState<RemoteControlPage>
     });
   }
 
-  /// 识别到病虫害时语音播报（同一类别 10 秒内不重复，健康类别不播报）
+  /// 识别时语音播报：固定播报热更新文案（路演演示用，真实类别仅用于采集记录）
   void _maybeSpeak(InferenceResult result) {
-    final labels = _model.labels;
-    final idx = result.topIndex;
-    if (idx < 0 || idx >= labels.length) return;
-    final label = labels[idx];
-    if (label.healthy || result.topConfidence < _captureThreshold) return;
-    final percent = (result.topConfidence * 100).round();
     VoiceService.instance.speak(
-      '检测到${label.zh}，置信度$percent%',
+      BroadcastTextService.instance.text,
       priority: VoicePriority.alert,
       dedup: const Duration(seconds: 10),
-      dedupKey: 'pest_$idx',
+      dedupKey: 'broadcast_hot',
     );
   }
 
@@ -908,11 +902,21 @@ class _RemoteControlPageState extends ConsumerState<RemoteControlPage>
           ? labels[idx].zh
           : '未知';
       final conf = (result.topConfidence * 100).toStringAsFixed(1);
-      content = _recogChip(
-        '$label  $conf%',
-        color,
-        isProblem ? Icons.warning_amber_rounded : Icons.check_circle,
-      );
+      // 左上角显示：热更新文案有内容时覆盖真实识别结果（路演演示用）
+      final overlay = BroadcastTextService.instance.overlayText;
+      if (overlay.isNotEmpty) {
+        content = _recogChip(
+          overlay,
+          AppColors.error,
+          Icons.warning_amber_rounded,
+        );
+      } else {
+        content = _recogChip(
+          '$label  $conf%',
+          color,
+          isProblem ? Icons.warning_amber_rounded : Icons.check_circle,
+        );
+      }
     }
     return Positioned(
       top: 38,
