@@ -77,3 +77,24 @@ esp32_vision/build/
 tools/broadcast_publish.ps1
 tools/发布播报.bat
 tools/播报发布工具.html
+
+# Python 缓存与虚拟环境
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# 视觉训练器本地产物：打包输出、训练运行、实验结果与权重
+/model_trainer/build/
+/model_trainer/dist/
+/model_trainer/runs/
+/model_trainer/experiment_out/
+/model_trainer/*.pt
+/model_trainer/*.pth
+/model_trainer/*.onnx
+/model_trainer/*.tflite
+
+# AB 实验演示的本地模型与样本数据
+/演示_实验AB/models/
+/演示_实验AB/samples/
+
