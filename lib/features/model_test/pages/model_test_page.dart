@@ -815,6 +815,41 @@ class _ModelTestPageState extends ConsumerState<ModelTestPage> {
   }
 
   Widget _buildWarningList(List<ProblemGroup> groups) {
+    // 预警列表写死：热更新「预警列表显示」有内容时只显示这一条（路演演示用，
+    // 避免真实识别的其他预警穿帮）
+    final hot = BroadcastTextService.instance.warningText;
+    if (hot.isNotEmpty) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
+            child: Row(
+              children: [
+                const Icon(Icons.notifications_active,
+                    size: 18, color: AppColors.accent),
+                const SizedBox(width: 6),
+                Text('实时预警（1）',
+                    style: const TextStyle(
+                        fontSize: 15, fontWeight: FontWeight.w600)),
+              ],
+            ),
+          ),
+          Expanded(
+            child: ListView(
+              padding: const EdgeInsets.only(bottom: 16),
+              children: [
+                ValueListenableBuilder<String>(
+                  valueListenable: BroadcastTextService.instance.warningNotifier,
+                  builder: (context, warning, _) =>
+                      _buildFixedWarningCard(warning.isNotEmpty ? warning : hot),
+                ),
+              ],
+            ),
+          ),
+        ],
+      );
+    }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -852,6 +887,48 @@ class _ModelTestPageState extends ConsumerState<ModelTestPage> {
                 ),
         ),
       ],
+    );
+  }
+
+  /// 热更新写死的预警卡片：显示内容与发布一致，不关联真实采集图
+  Widget _buildFixedWarningCard(String text) {
+    return Card(
+      margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Row(
+          children: [
+            Container(
+              width: 42,
+              height: 42,
+              decoration: BoxDecoration(
+                color: AppColors.error.withValues(alpha: 0.1),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: const Icon(Icons.pest_control,
+                  color: AppColors.error, size: 24),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(text,
+                      style: TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w600,
+                          color: context.palette.textPrimary)),
+                  const SizedBox(height: 2),
+                  Text('已识别 · 已记录',
+                      style: TextStyle(
+                          fontSize: 12, color: context.palette.textHint)),
+                ],
+              ),
+            ),
+            Icon(Icons.chevron_right, color: context.palette.textHint),
+          ],
+        ),
+      ),
     );
   }
 

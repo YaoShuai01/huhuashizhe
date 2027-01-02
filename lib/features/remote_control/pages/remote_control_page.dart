@@ -805,8 +805,12 @@ class _RemoteControlPageState extends ConsumerState<RemoteControlPage>
         borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
       ),
       builder: (ctx) {
-        final groups = _sessionGroups.values.toList()
-          ..sort((a, b) => b.hitCount.compareTo(a.hitCount));
+        // 预警列表写死：热更新「预警列表显示」有内容时只显示这一条（路演演示用）
+        final hot = BroadcastTextService.instance.warningText;
+        final groups = hot.isNotEmpty
+            ? <ProblemGroup>[]
+            : (_sessionGroups.values.toList()
+              ..sort((a, b) => b.hitCount.compareTo(a.hitCount)));
         return SafeArea(
           child: ConstrainedBox(
             constraints: BoxConstraints(
@@ -818,7 +822,9 @@ class _RemoteControlPageState extends ConsumerState<RemoteControlPage>
                 Padding(
                   padding: const EdgeInsets.symmetric(vertical: 12),
                   child: Text(
-                    '实时预警（${groups.length}）',
+                    hot.isNotEmpty
+                        ? '实时预警（1）'
+                        : '实时预警（${groups.length}）',
                     style: const TextStyle(
                         color: Colors.white,
                         fontSize: 14,
@@ -827,7 +833,41 @@ class _RemoteControlPageState extends ConsumerState<RemoteControlPage>
                 ),
                 const Divider(color: Colors.grey, height: 1),
                 Flexible(
-                  child: groups.isEmpty
+                  child: hot.isNotEmpty
+                      ? ValueListenableBuilder<String>(
+                          valueListenable:
+                              BroadcastTextService.instance.warningNotifier,
+                          builder: (context, warning, _) {
+                            final text = warning.isNotEmpty ? warning : hot;
+                            return ListView(
+                              shrinkWrap: true,
+                              padding:
+                                  const EdgeInsets.symmetric(vertical: 4),
+                              children: [
+                                ListTile(
+                                  dense: true,
+                                  leading: const Icon(Icons.pest_control,
+                                      color: AppColors.error, size: 22),
+                                  title: Text(
+                                    text,
+                                    style: const TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 13,
+                                        fontWeight: FontWeight.w600),
+                                  ),
+                                  subtitle: Text(
+                                    '已识别 · 已记录',
+                                    style: TextStyle(
+                                        color: Colors.grey[500], fontSize: 11),
+                                  ),
+                                  trailing: const Icon(Icons.chevron_right,
+                                      color: Colors.grey, size: 18),
+                                ),
+                              ],
+                            );
+                          },
+                        )
+                      : groups.isEmpty
                       ? Padding(
                           padding: const EdgeInsets.all(24),
                           child: Text(
@@ -1918,7 +1958,10 @@ class _RemoteControlPageState extends ConsumerState<RemoteControlPage>
 
   /// 实时预警列表入口：带命中分类数角标
   Widget _buildWarningEntry() {
-    final count = _sessionGroups.length;
+    // 预警写死时角标固定显示 1（与预警列表内容一致）
+    final count = BroadcastTextService.instance.warningText.isNotEmpty
+        ? 1
+        : _sessionGroups.length;
     return Material(
       color: count > 0
           ? AppColors.error.withValues(alpha: 0.55)

@@ -393,11 +393,16 @@ public class ApiServlet extends HttpServlet {
         if (overlay.length() > 100) {
             throw new ApiException(400, "invalid_request", "左上角显示内容过长（上限100字）");
         }
+        String warning = body.warning == null ? "" : body.warning.trim();
+        if (warning.length() > 100) {
+            throw new ApiException(400, "invalid_request", "预警列表显示内容过长（上限100字）");
+        }
         Path dir = appDir();
         Files.createDirectories(dir);
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("text", text);
         payload.put("overlay", overlay);
+        payload.put("warning", warning);
         payload.put("updatedAt", Instant.now().toString());
         Path target = dir.resolve("broadcast.json");
         Path tmp = dir.resolve("broadcast.json.uploading");
@@ -410,6 +415,7 @@ public class ApiServlet extends HttpServlet {
         result.put("ok", true);
         result.put("text", text);
         result.put("overlay", overlay);
+        result.put("warning", warning);
         result.put("updatedAt", payload.get("updatedAt"));
         write(response, 200, result);
     }

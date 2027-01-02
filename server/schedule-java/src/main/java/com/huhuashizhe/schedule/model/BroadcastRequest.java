@@ -6,4 +6,6 @@ public class BroadcastRequest {
     public String text;
     /** 左上角显示：识别界面左上角标签显示这段文字（空 = 显示真实识别结果） */
     public String overlay;
+    /** 预警列表显示：预警列表只显示这条写死内容（空 = 显示真实预警） */
+    public String warning;
 }

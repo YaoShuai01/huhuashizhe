@@ -14,12 +14,14 @@ import '../data/local_database.dart';
 /// 发布后无需发版即可生效。离线时使用最近一次缓存或默认文案。
 ///
 /// 两个可编辑字段：
-/// - [textNotifier]   播报内容：点击播报按钮朗读；识别时无论识别到什么都播这句
+/// - [textNotifier]    播报内容：点击播报按钮朗读；识别时无论识别到什么都播这句
 /// - [overlayNotifier] 左上角显示：识别界面左上角标签显示这段文字（空 = 显示真实识别结果）
+/// - [warningNotifier] 预警列表显示：预警列表只显示这条写死内容（空 = 显示真实预警）
 class BroadcastTextService {
   BroadcastTextService._() {
     textNotifier.value = LocalDatabase().get(_cacheKey) ?? defaultText;
     overlayNotifier.value = LocalDatabase().get(_overlayCacheKey) ?? '';
+    warningNotifier.value = LocalDatabase().get(_warningCacheKey) ?? '';
   }
 
   static final BroadcastTextService instance = BroadcastTextService._();
@@ -28,6 +30,7 @@ class BroadcastTextService {
   static const String defaultText = '检测到双霉病，检测到双霉病，已记录';
   static const String _cacheKey = 'broadcast_text';
   static const String _overlayCacheKey = 'broadcast_overlay';
+  static const String _warningCacheKey = 'broadcast_warning';
 
   /// 播报内容
   final ValueNotifier<String> textNotifier = ValueNotifier(defaultText);
@@ -35,11 +38,15 @@ class BroadcastTextService {
   /// 识别界面左上角显示文本（空 = 显示真实识别结果）
   final ValueNotifier<String> overlayNotifier = ValueNotifier('');
 
+  /// 预警列表写死显示文本（空 = 显示真实预警）
+  final ValueNotifier<String> warningNotifier = ValueNotifier('');
+
   Timer? _timer;
   bool _fetching = false;
 
   String get text => textNotifier.value;
   String get overlayText => overlayNotifier.value;
+  String get warningText => warningNotifier.value;
 
   /// 开始轮询（页面进入时调用；重复调用无副作用）
   void start() {
@@ -76,6 +83,9 @@ class BroadcastTextService {
           final overlay = (map['overlay'] as String?)?.trim() ?? '';
           overlayNotifier.value = overlay;
           LocalDatabase().set(_overlayCacheKey, overlay);
+          final warning = (map['warning'] as String?)?.trim() ?? '';
+          warningNotifier.value = warning;
+          LocalDatabase().set(_warningCacheKey, warning);
         }
       }
     } catch (_) {
