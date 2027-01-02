@@ -89,6 +89,7 @@ venv/
 /model_trainer/dist/
 /model_trainer/runs/
 /model_trainer/experiment_out/
+/model_trainer/*_log.txt
 /model_trainer/*.pt
 /model_trainer/*.pth
 /model_trainer/*.onnx
