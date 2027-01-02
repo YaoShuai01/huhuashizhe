@@ -48,6 +48,11 @@ class BroadcastTextService {
   String get overlayText => overlayNotifier.value;
   String get warningText => warningNotifier.value;
 
+  /// 预警列表最终显示文本：优先「预警列表显示」，未填则联动用「左上角显示」，
+  /// 保证发布了演示内容后预警列表一定写死、不露出真实识别预警
+  String get fixedWarningText =>
+      warningText.isNotEmpty ? warningText : overlayText;
+
   /// 开始轮询（页面进入时调用；重复调用无副作用）
   void start() {
     if (_timer != null) return;

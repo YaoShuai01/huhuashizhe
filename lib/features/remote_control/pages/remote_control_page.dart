@@ -578,8 +578,15 @@ class _RemoteControlPageState extends ConsumerState<RemoteControlPage>
     });
   }
 
-  /// 识别时语音播报：固定播报热更新文案（路演演示用，真实类别仅用于采集记录）
+  /// 识别到病虫害时播报热更新文案：无论识别到哪种病都播写死的这句，
+  /// 健康类别不播、不显示红框（路演演示用）
   void _maybeSpeak(InferenceResult result) {
+    final labels = _model.labels;
+    final idx = result.topIndex;
+    if (idx < 0 || idx >= labels.length) return;
+    if (labels[idx].healthy || result.topConfidence < _captureThreshold) {
+      return;
+    }
     VoiceService.instance.speak(
       BroadcastTextService.instance.text,
       priority: VoicePriority.alert,
@@ -805,8 +812,8 @@ class _RemoteControlPageState extends ConsumerState<RemoteControlPage>
         borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
       ),
       builder: (ctx) {
-        // 预警列表写死：热更新「预警列表显示」有内容时只显示这一条（路演演示用）
-        final hot = BroadcastTextService.instance.warningText;
+        // 预警列表写死：发布了演示内容（预警/左上角）就只显示这一条（路演演示用）
+        final hot = BroadcastTextService.instance.fixedWarningText;
         final groups = hot.isNotEmpty
             ? <ProblemGroup>[]
             : (_sessionGroups.values.toList()
@@ -834,11 +841,14 @@ class _RemoteControlPageState extends ConsumerState<RemoteControlPage>
                 const Divider(color: Colors.grey, height: 1),
                 Flexible(
                   child: hot.isNotEmpty
-                      ? ValueListenableBuilder<String>(
-                          valueListenable:
-                              BroadcastTextService.instance.warningNotifier,
-                          builder: (context, warning, _) {
-                            final text = warning.isNotEmpty ? warning : hot;
+                      ? ListenableBuilder(
+                          listenable: Listenable.merge([
+                            BroadcastTextService.instance.warningNotifier,
+                            BroadcastTextService.instance.overlayNotifier,
+                          ]),
+                          builder: (context, _) {
+                            final text = BroadcastTextService
+                                .instance.fixedWarningText;
                             return ListView(
                               shrinkWrap: true,
                               padding:
@@ -942,9 +952,9 @@ class _RemoteControlPageState extends ConsumerState<RemoteControlPage>
           ? labels[idx].zh
           : '未知';
       final conf = (result.topConfidence * 100).toStringAsFixed(1);
-      // 左上角显示：热更新文案有内容时覆盖真实识别结果（路演演示用）
+      // 左上角显示：识别到病时用热更新文案盖真实结果；健康叶片显示真实结果
       final overlay = BroadcastTextService.instance.overlayText;
-      if (overlay.isNotEmpty) {
+      if (overlay.isNotEmpty && isProblem) {
         content = _recogChip(
           overlay,
           AppColors.error,
@@ -1959,7 +1969,7 @@ class _RemoteControlPageState extends ConsumerState<RemoteControlPage>
   /// 实时预警列表入口：带命中分类数角标
   Widget _buildWarningEntry() {
     // 预警写死时角标固定显示 1（与预警列表内容一致）
-    final count = BroadcastTextService.instance.warningText.isNotEmpty
+    final count = BroadcastTextService.instance.fixedWarningText.isNotEmpty
         ? 1
         : _sessionGroups.length;
     return Material(

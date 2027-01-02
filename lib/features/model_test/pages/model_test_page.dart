@@ -381,8 +381,15 @@ class _ModelTestPageState extends ConsumerState<ModelTestPage> {
     });
   }
 
-  /// 识别时语音播报：固定播报热更新文案（路演演示用，真实类别仅用于采集记录）
+  /// 识别到病虫害时播报热更新文案：无论识别到哪种病都播写死的这句，
+  /// 健康类别不播、不显示红框（路演演示用）
   void _maybeSpeak(InferenceResult result) {
+    final labels = _model.labels;
+    final idx = result.topIndex;
+    if (idx < 0 || idx >= labels.length) return;
+    if (labels[idx].healthy || result.topConfidence < _captureThreshold) {
+      return;
+    }
     VoiceService.instance.speak(
       BroadcastTextService.instance.text,
       priority: VoicePriority.alert,
@@ -711,11 +718,11 @@ class _ModelTestPageState extends ConsumerState<ModelTestPage> {
       right: 12,
       child: Row(
         children: [
-          // 左上角显示：优先使用热更新文案
+          // 左上角显示：识别到病时用热更新文案盖真实结果；健康叶片显示真实结果
           ValueListenableBuilder<String>(
             valueListenable: BroadcastTextService.instance.overlayNotifier,
             builder: (context, overlay, _) {
-              if (overlay.isNotEmpty) {
+              if (overlay.isNotEmpty && isProblem) {
                 return Container(
                   padding:
                       const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
@@ -815,9 +822,9 @@ class _ModelTestPageState extends ConsumerState<ModelTestPage> {
   }
 
   Widget _buildWarningList(List<ProblemGroup> groups) {
-    // 预警列表写死：热更新「预警列表显示」有内容时只显示这一条（路演演示用，
-    // 避免真实识别的其他预警穿帮）
-    final hot = BroadcastTextService.instance.warningText;
+    // 预警列表写死：发布了演示内容（预警/左上角）就只显示这一条，
+    // 避免真实识别的其他预警穿帮
+    final hot = BroadcastTextService.instance.fixedWarningText;
     if (hot.isNotEmpty) {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -839,10 +846,13 @@ class _ModelTestPageState extends ConsumerState<ModelTestPage> {
             child: ListView(
               padding: const EdgeInsets.only(bottom: 16),
               children: [
-                ValueListenableBuilder<String>(
-                  valueListenable: BroadcastTextService.instance.warningNotifier,
-                  builder: (context, warning, _) =>
-                      _buildFixedWarningCard(warning.isNotEmpty ? warning : hot),
+                ListenableBuilder(
+                  listenable: Listenable.merge([
+                    BroadcastTextService.instance.warningNotifier,
+                    BroadcastTextService.instance.overlayNotifier,
+                  ]),
+                  builder: (context, _) => _buildFixedWarningCard(
+                      BroadcastTextService.instance.fixedWarningText),
                 ),
               ],
             ),
