@@ -134,6 +134,13 @@ function Update-Docs {
         $text = $text.Replace("护花使者_v$oldVer.apk", "护花使者_v$Version.apk")
         $text = $text.Replace("线上版本 ``v$oldVer``", "线上版本 ``v$Version``")
         $text = $text.Replace("阿里云 v$oldVer（", "阿里云 v$Version（")
+        # 版本相关的自由文本日期同步为发布当天（避免基线升级后括号内日期残留）
+        $text = [regex]::Replace($text,
+            '(线上版本 `v' + [regex]::Escape($Version) + '`（)\d{4}-\d{2}-\d{2}( 发布）)',
+            '${1}' + $today + '${2}')
+        $text = [regex]::Replace($text,
+            '(阿里云 v' + [regex]::Escape($Version) + '（)\d{4}-\d{2}-\d{2}( 已推送并验证线上页面）)',
+            '${1}' + $today + '${2}')
         $text = $text.Replace("小功能是 ``$oldNextPatch``", "小功能是 ``$nextPatch``")
         if ($text -ne $origText) {
             [IO.File]::WriteAllText($docPath, $text, (New-Object Text.UTF8Encoding($false)))
